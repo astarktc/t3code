@@ -1,0 +1,33 @@
+# Failures verify.mjs expects. Tab-separated: <package dir><TAB><full test name>, or
+# types<TAB><file><TAB><code>. Add one only after it failed on pure upstream too, or when our
+# patch causes it by design; say which. README, Absorption checklist.
+
+# Upstream's: a comparison its own CI does not type-check this way.
+types	packages/shared/src/markdownLinks.ts	TS2367
+
+# Ours by design: a bearer session lives 90 days from its last connect (sliding expiry patch).
+apps/server	EnvironmentAuth.layer renews a pairing-link DPoP session in place while its device keeps using it
+apps/server	reports expired and revoked sessions on 401 without revealing unverified tokens
+
+# Ours by design: the probe forwards apiKeyHelper and modelPicker (Claude --settings patch).
+apps/server	passes only launch --settings API auth to the probe, in a private file
+
+# Upstream's, on this Mac only: both time out.
+apps/server	Claude CLI process stops a job the CLI detached before a poll saw it when the session closes
+apps/server	Claude CLI process stops detached MCP helpers (scope missing: false)
+
+# Upstream's, on this Mac only (Quartermaster QM-327).
+apps/server	discoverClaudeSkills merges plugin enablement and selects installs in native registry order
+
+# Upstream's: macOS's temp dir sits behind the /var symlink; passes with TMPDIR under /private/tmp.
+apps/server	readAntigravityUsage keeps a deleted database's cached usage in later reads
+
+# Upstream's: gt-i18n is not initialized in the shared package's test run.
+packages/shared	Open VSX themes searches theme extensions and keeps only supported open-source licenses
+packages/shared	Open VSX themes downloads a verified VSIX, reads JSONC includes, and pairs contributed variants
+packages/shared	Open VSX themes rejects a package whose Open VSX checksum does not match
+packages/shared	third-party license manifests rejects unsafe source links
+packages/shared	thread links turns a v2 link it cannot resolve into plain text, never the raw link
+packages/shared	hosted thread links escapes every id character a sentence or path could claim, and reads it back
+packages/shared	hosted thread links titles hosted links in every Markdown form and writes them as v2 links
+packages/shared	VS Code theme import keeps the theme's syntax colors with TextMate precedence
