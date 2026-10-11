@@ -6,12 +6,16 @@ import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { UsageProviderChart } from "./UsageProviderChart";
+import { seriesFor } from "./usageProviders";
+
+const codex = seriesFor("harness").filter(({ key }) => key === "codex");
 
 const daily = Array.from({ length: 90 }, (_, index) => ({
   day: new Date(Date.UTC(2026, 7, index + 1)).toISOString().slice(0, 10),
   costUsd: index + 1,
   totalTokens: 0,
   byProvider: new Map([["codex" as const, { costUsd: index + 1, totalTokens: 0 }]]),
+  byFamily: new Map([["openai" as const, { costUsd: index + 1, totalTokens: 0 }]]),
 }));
 
 function chart(length: number) {
@@ -19,7 +23,7 @@ function chart(length: number) {
   return (
     <div style={{ width: 960 }}>
       <UsageProviderChart
-        providers={["codex"]}
+        series={codex}
         days={visible.map(({ day }) => day)}
         daily={visible}
         hours={[]}
