@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildChart, buildPeriodColumns } from "./UsageProviderChart";
+import { seriesFor } from "./usageProviders";
 
 describe("buildPeriodColumns", () => {
   const days = ["2026-08-01", "2026-08-02", "2026-08-03"];
@@ -17,6 +18,11 @@ describe("buildPeriodColumns", () => {
           ["pi" as const, { costUsd: 5, totalTokens: 50 }],
           ["muse" as const, { costUsd: 7, totalTokens: 70 }],
         ]),
+        byFamily: new Map([
+          ["anthropic" as const, { costUsd: 25, totalTokens: 250 }],
+          ["openai" as const, { costUsd: 10, totalTokens: 100 }],
+          ["meta" as const, { costUsd: 7, totalTokens: 70 }],
+        ]),
       },
     ],
     [
@@ -26,6 +32,7 @@ describe("buildPeriodColumns", () => {
         costUsd: 5,
         totalTokens: 50,
         byProvider: new Map([["claude" as const, { costUsd: 5, totalTokens: 50 }]]),
+        byFamily: new Map([["anthropic" as const, { costUsd: 5, totalTokens: 50 }]]),
       },
     ],
   ]);
@@ -34,14 +41,25 @@ describe("buildPeriodColumns", () => {
     const [first] = buildPeriodColumns(days, byDay, "cost");
 
     expect(first?.bands).toEqual([
-      { provider: "codex", value: 10 },
-      { provider: "claude", value: 20 },
-      { provider: "grok", value: 0 },
-      { provider: "cursor", value: 0 },
-      { provider: "opencode", value: 0 },
-      { provider: "antigravity", value: 0 },
-      { provider: "pi", value: 5 },
-      { provider: "muse", value: 7 },
+      { key: "codex", value: 10 },
+      { key: "claude", value: 20 },
+      { key: "grok", value: 0 },
+      { key: "cursor", value: 0 },
+      { key: "opencode", value: 0 },
+      { key: "antigravity", value: 0 },
+      { key: "pi", value: 5 },
+      { key: "muse", value: 7 },
+    ]);
+  });
+
+  it("plots model families from the same days when grouped by model", () => {
+    const columns = buildPeriodColumns(days, byDay, "cost", "family");
+
+    expect(columns.map((column) => column.total)).toEqual([42, 0, 5]);
+    expect(columns[0]?.bands.filter((band) => band.value > 0)).toEqual([
+      { key: "anthropic", value: 25 },
+      { key: "openai", value: 10 },
+      { key: "meta", value: 7 },
     ]);
   });
 });
@@ -55,13 +73,15 @@ describe("buildChart", () => {
         costUsd: 2,
         totalTokens: 2,
         byProvider: new Map([["claude" as const, { costUsd: 2, totalTokens: 2 }]]),
+        byFamily: new Map([["anthropic" as const, { costUsd: 2, totalTokens: 2 }]]),
       },
     ],
   ]);
+  const claude = seriesFor("harness").filter(({ key }) => key === "claude");
 
   it("keeps token ticks on whole counts for low-volume periods", () => {
-    const tokens = buildChart(["2026-08-01"], byDay, "tokens", ["claude"], new Set());
-    const cost = buildChart(["2026-08-01"], byDay, "cost", ["claude"], new Set());
+    const tokens = buildChart(["2026-08-01"], byDay, "tokens", "harness", claude, new Set());
+    const cost = buildChart(["2026-08-01"], byDay, "cost", "harness", claude, new Set());
 
     expect(tokens.scale.ticks).toEqual([0, 1, 2]);
     expect(cost.scale.ticks).toEqual([0, 0.5, 1, 1.5, 2]);
@@ -76,10 +96,11 @@ describe("buildChart", () => {
           costUsd: 0.01,
           totalTokens: 10,
           byProvider: new Map([["claude" as const, { costUsd: 0.01, totalTokens: 10 }]]),
+          byFamily: new Map([["anthropic" as const, { costUsd: 0.01, totalTokens: 10 }]]),
         },
       ],
     ]);
-    const { scale } = buildChart(["2026-08-01"], oneCentDay, "cost", ["claude"], new Set());
+    const { scale } = buildChart(["2026-08-01"], oneCentDay, "cost", "harness", claude, new Set());
 
     expect(scale.ticks).toEqual([0, 0.01]);
   });
