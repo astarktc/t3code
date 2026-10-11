@@ -26,8 +26,6 @@ import {
 import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
-  type DailyTotals,
-  type HourlyTotals,
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
 
@@ -58,7 +56,6 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-  makeWindow,
 } from "@t3tools/shared/usageFormat";
 import {
   formatUsageContractMismatch,
@@ -94,7 +91,16 @@ import type { UsageAccessPrompt } from "@t3tools/client-runtime/state/usage-acce
 import { UsageAccessQuestion } from "./UsageAccessDialog";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
-import { UsageProviderChart } from "./UsageProviderChart";
+import { UsageSeriesChart } from "./fork/UsageSeriesChart";
+import {
+  UsageGroupBySelect,
+  UsageGroupByToggle,
+  UsageSeriesMark,
+  useUsageSeriesView,
+  useUsageViews,
+  type UsageViews,
+} from "./fork/UsageViews";
+import { makeWindow } from "./fork/usageWindow";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
@@ -111,12 +117,7 @@ import {
   resolveUsageShortcut,
   type UsageMetric,
 } from "./usageShortcuts";
-import {
-  PROVIDER_ORDER,
-  PROVIDER_PRESENTATION,
-  providersWithUsage,
-  rankProvidersByMetric,
-} from "./usageProviders";
+import { PROVIDER_ORDER, PROVIDER_PRESENTATION, providersWithUsage } from "./usageProviders";
 import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
@@ -267,6 +268,7 @@ export function UsagePage() {
     setPreferences((current) => ({ ...current, ...patch }));
     saveUsagePagePreferences(patch);
   };
+  const views = useUsageViews(preferences, updatePreferences, showingLimits, environments);
   const selectWindow = (days: number) => {
     if (!isUsageWindowDays(days)) return;
     updatePreferences({ windowDays: days });
@@ -314,6 +316,7 @@ export function UsagePage() {
 
     const command = resolveUsageShortcut(event, keybindings);
     if (command === null || isLayerOpenAboveAppModal()) return;
+    if (views.handleShortcut(command, event)) return;
     if (command === "usage.open") {
       event.preventDefault();
       event.stopPropagation();
@@ -434,12 +437,13 @@ export function UsagePage() {
       </WorkspaceBreadcrumb>
       {!showingLimits ? (
         <span className="hidden min-w-0 truncate text-xs text-muted-foreground @7xl/usage-header:block">
-          {windowLabel}
+          {views.windowLabel(shownWindow) ?? windowLabel}
         </span>
       ) : null}
       <div className="ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl/usage-header:flex">
         {/* Limits are always current, so they have no period. The period sits before the metric
             tabs so dropping it never moves them. */}
+        <UsageGroupByToggle views={views} />
         {showingLimits ? null : (
           <ToggleGroup
             aria-label={gt`Usage period`}
@@ -484,6 +488,7 @@ export function UsagePage() {
         </Button>
       </div>
       <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
+        <UsageGroupBySelect views={views} />
         {showingLimits ? null : (
           <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
             <SelectTrigger
@@ -586,6 +591,7 @@ export function UsagePage() {
             ) : (
               <UsageOverview
                 merged={merged}
+                views={views}
                 shownWindow={shownWindow}
                 hour12={hour12}
                 days={days}
@@ -634,6 +640,7 @@ export function UsagePage() {
 
 function UsageOverview({
   merged,
+  views,
   shownWindow,
   hour12,
   days,
@@ -647,6 +654,7 @@ function UsageOverview({
   onSelectModel,
 }: {
   readonly merged: MergedUsage;
+  readonly views: UsageViews;
   readonly shownWindow: UsageSummaryInput;
   readonly hour12: boolean;
   readonly days: readonly string[];
@@ -678,9 +686,14 @@ function UsageOverview({
   const activeProviders = [...PROVIDER_ORDER].filter(
     (provider) => providersWithData.has(provider) || loading.providers.has(provider),
   );
-  const chartLoadingProviders = new Set(
-    activeProviders.filter((provider) => loadingProviders.has(provider)),
-  );
+  const seriesView = useUsageSeriesView(views, {
+    merged,
+    shownWindow,
+    activeProviders,
+    loadingProviders,
+    loadingPartial,
+    metric,
+  });
   const sourceMessages = usageSourceMessages(
     selectedEnvironments.flatMap(
       (environment) =>
@@ -690,9 +703,7 @@ function UsageOverview({
     ),
     m,
   );
-  const breakdownPeriods: readonly (DailyTotals | HourlyTotals)[] = (
-    shownHourly ? merged.hourly : merged.daily
-  ).toReversed();
+  const breakdownPeriods = seriesView.periods.toReversed();
   const breakdownModels =
     breakdown === "model" && metric === "tokens"
       ? sortModelsByTokens(merged.models)
@@ -701,7 +712,6 @@ function UsageOverview({
     (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
     0,
   );
-  const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -764,31 +774,26 @@ function UsageOverview({
             </div>
           ) : null}
 
-          {rankedProviders.map((provider) => {
-            const totals = merged.providers.find((entry) => entry.provider === provider);
+          {seriesView.ranked.map((series) => {
+            const totals = seriesView.totals(series.key);
             const share = metric === "cost" ? (totals?.costShare ?? 0) : (totals?.tokenShare ?? 0);
-            const providerSessions = totals?.sessions ?? 0;
-            const formatted = formatCount(providerSessions, locale);
-            const sessionLabel = gt`${plural(
-              { count: providerSessions },
-              { one: part`${{ formatted }} session`, other: part`${{ formatted }} sessions` },
-            )}`;
-            const providerLoading = loadingProviders.has(provider);
-            const awaitingData = providerLoading && !providersWithData.has(provider);
+            const sessionLabel = seriesView.countLabel(series.key);
+            const providerLoading = seriesView.isLoading(series.key);
+            const awaitingData = seriesView.awaitingData(series.key);
             return (
-              <div key={provider} className="flex flex-col gap-1">
+              <div key={series.key} className="flex flex-col gap-1">
                 <dl className="flex items-baseline justify-between gap-4">
                   <dt className="flex min-w-0 items-center gap-2 text-sm text-foreground">
                     <span
                       aria-hidden
                       className="size-2 shrink-0 rounded-full"
                       style={{
-                        backgroundColor: PROVIDER_PRESENTATION[provider].color,
+                        backgroundColor: series.color,
                       }}
                     />
-                    <ProviderMark provider={provider} className="size-4" />
+                    <UsageSeriesMark series={series} className="size-4" />
                     <span className="flex min-w-0 items-baseline gap-1.5">
-                      <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
+                      <span className="truncate">{series.label}</span>
                       <span
                         className={cn(
                           "shrink-0 whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
@@ -837,17 +842,17 @@ function UsageOverview({
 
         <div className="flex min-w-0 flex-col gap-3">
           <h2 className="text-sm font-medium text-foreground">
-            {shownHourly
-              ? metric === "tokens"
-                ? gt`Hourly processed tokens`
-                : gt`Hourly cost`
-              : metric === "tokens"
-                ? gt`Daily processed tokens`
-                : gt`Daily cost`}
+            {seriesView.monthCopy?.chartTitle ??
+              (shownHourly
+                ? metric === "tokens"
+                  ? gt`Hourly processed tokens`
+                  : gt`Hourly cost`
+                : metric === "tokens"
+                  ? gt`Daily processed tokens`
+                  : gt`Daily cost`)}
           </h2>
-          <UsageProviderChart
-            providers={activeProviders}
-            loadingProviders={chartLoadingProviders}
+          <UsageSeriesChart
+            view={seriesView}
             days={days}
             daily={merged.daily}
             hours={hours}
@@ -941,7 +946,10 @@ function UsageOverview({
             {(
               [
                 { value: "model", label: gt`Model` },
-                { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
+                {
+                  value: "time",
+                  label: seriesView.monthCopy?.timeLabel ?? (shownHourly ? gt`Hour` : gt`Day`),
+                },
               ] as const
             ).map((option) => (
               <Toggle key={option.value} value={option.value}>
@@ -1048,10 +1056,12 @@ function UsageOverview({
               </colgroup>
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="py-2 pl-2 font-normal">{shownHourly ? gt`Hour` : gt`Day`}</th>
-                  {activeProviders.map((provider) => (
-                    <th key={provider} className="py-2 pl-4 text-right font-normal">
-                      {PROVIDER_PRESENTATION[provider].label}
+                  <th className="py-2 pl-2 font-normal">
+                    {seriesView.monthCopy?.timeLabel ?? (shownHourly ? gt`Hour` : gt`Day`)}
+                  </th>
+                  {seriesView.series.map((series) => (
+                    <th key={series.key} className="py-2 pl-4 text-right font-normal">
+                      {series.label}
                     </th>
                   ))}
                   <th className="py-2 pl-4 text-right font-normal">
@@ -1066,7 +1076,7 @@ function UsageOverview({
                 {breakdownPeriods.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={activeProviders.length + 3}
+                      colSpan={seriesView.series.length + 3}
                       className="py-6 text-center text-muted-foreground"
                     >
                       <T>No activity in this window.</T>
@@ -1075,7 +1085,7 @@ function UsageOverview({
                 ) : (
                   breakdownPeriods.map((period) => (
                     <tr
-                      key={"hourStart" in period ? period.hourStart : period.day}
+                      key={seriesView.periodKey(period)}
                       className="border-b border-border/50 transition-colors hover:bg-muted/50"
                     >
                       <td className="py-2 pl-2 text-foreground">
@@ -1087,17 +1097,19 @@ function UsageOverview({
                               hour12,
                               locale,
                             )
-                          : formatDayShort(period.day, locale)}
+                          : "month" in period
+                            ? seriesView.monthLabel(period.month)
+                            : formatDayShort(period.day, locale)}
                       </td>
-                      {activeProviders.map((provider) => (
+                      {seriesView.series.map((series) => (
                         <td
-                          key={provider}
+                          key={series.key}
                           className={cn(
                             "py-2 pl-4 text-right text-muted-foreground tabular-nums",
-                            figureClass(loadingProviders.has(provider)),
+                            figureClass(seriesView.isLoading(series.key)),
                           )}
                         >
-                          {formatUsd(period.byProvider.get(provider)?.costUsd ?? 0, locale)}
+                          {formatUsd(seriesView.valueOf(period, series.key).costUsd, locale)}
                         </td>
                       ))}
                       <td
