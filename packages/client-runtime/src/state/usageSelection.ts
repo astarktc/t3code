@@ -7,7 +7,8 @@ import {
   type UsageSummary,
 } from "@t3tools/contracts";
 import { withoutUsageProviders } from "./usage.ts";
-import { mergeUsage, type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
+import { type EnvironmentUsage, type MergedUsage } from "@t3tools/shared/usageMerge";
+import { mergeUsage } from "@t3tools/shared/fork/usage";
 
 /** One environment's answer for a usage window, as a usage page lists it. */
 export interface EnvironmentUsageStatus {
