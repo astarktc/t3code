@@ -9,6 +9,8 @@ import {
   type UsageTokenTotals,
 } from "@t3tools/contracts";
 
+import type { UsageMergeObserver } from "./fork/usageGroupings.ts";
+
 export interface EnvironmentUsage {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -203,6 +205,7 @@ function bucketKey(bucket: UsageBucket): string {
 function claimSources(
   environments: readonly EnvironmentUsage[],
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
+  observer?: UsageMergeObserver,
 ): {
   readonly ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>;
   readonly supplementalBucketsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlySet<UsageBucket>>;
@@ -267,6 +270,7 @@ function claimSources(
         if (seen.has(cell)) continue;
         seen.add(cell);
         supplemental.add(bucket);
+        observer?.supplemental(bucket, owner.environment);
         added = true;
       }
       if (!added) continue;
@@ -373,6 +377,7 @@ const EMPTY_MERGED: MergedUsage = {
 export function mergeUsage(
   environments: readonly EnvironmentUsage[],
   expectedContractVersion: number,
+  observer?: UsageMergeObserver,
 ): MergedUsage {
   if (environments.length === 0) return EMPTY_MERGED;
 
@@ -405,7 +410,7 @@ export function mergeUsage(
     supplementalBucketsByEnvironment,
     sessionsByFingerprint,
     duplicates,
-  } = claimSources(current, sourceKey);
+  } = claimSources(current, sourceKey, observer);
 
   let costUsd = 0;
   let uncachedInputTokens = 0;
@@ -466,6 +471,7 @@ export function mergeUsage(
       sourceKey,
     );
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
+    observer?.environment(environment, sessionsByProvider);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
       sessions += providerSessions;
@@ -482,6 +488,7 @@ export function mergeUsage(
 
     for (const bucket of buckets) {
       const tokens = bucketTokens(bucket);
+      observer?.bucket(bucket, environment, tokens);
 
       costUsd += bucket.costUsd;
       savings.add(bucket);

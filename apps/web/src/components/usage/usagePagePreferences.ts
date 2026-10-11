@@ -2,12 +2,14 @@ import { UsageProviderKind } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { getLocalStorageItem, setLocalStorageItem } from "../../hooks/useLocalStorage";
+import { FORK_USAGE_PREFERENCE_FIELDS, MONTHS_WINDOW_DAYS } from "./fork/usageViewOptions";
 
 const STORAGE_KEY = "t3code:usage-page-preferences:v1";
 const UsagePagePreferencesSchema = Schema.Struct({
   metric: Schema.Literals(["cost", "tokens", "limits"]),
-  windowDays: Schema.Literals([1, 7, 30, 90]),
+  windowDays: Schema.Literals([1, 7, 30, 90, MONTHS_WINDOW_DAYS]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
+  ...FORK_USAGE_PREFERENCE_FIELDS,
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;
 
