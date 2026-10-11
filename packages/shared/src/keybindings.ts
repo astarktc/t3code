@@ -10,6 +10,7 @@ import {
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts/keybindings";
+import { FORK_USAGE_DEFAULT_KEYBINDINGS } from "./fork/usageKeybindings.ts";
 
 export {
   createKeybindingShortcutMatcher,
@@ -189,6 +190,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen && !isMac" },
   { key: "mod+alt+3", command: "usage.period.month", when: "usagePageOpen && isMac" },
   { key: "mod+alt+4", command: "usage.period.quarter", when: "usagePageOpen && isMac" },
+  ...FORK_USAGE_DEFAULT_KEYBINDINGS,
 ];
 
 function normalizeKeyToken(token: string): string {
