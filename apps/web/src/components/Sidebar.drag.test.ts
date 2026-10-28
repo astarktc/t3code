@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { type CollisionDetection } from "@dnd-kit/core";
+import { closestCenter, type CollisionDetection } from "@dnd-kit/core";
 import type { SortingStrategy } from "@dnd-kit/sortable";
 import {
   createSidebarCollisionDetection,
@@ -8,6 +8,7 @@ import {
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
 import {
+  planSidebarThreadDrop,
   resolveSidebarDropTarget,
   sidebarListItemId,
   sidebarMarkerId,
@@ -162,6 +163,70 @@ describe("sidebar collision detection", () => {
     // The bottom edge passes the middle of the row below the last member.
     expect(over(home.top + 42)).toBe("c");
     expect(checked).not.toContain("g1");
+  });
+
+  it("prepends a drop on the pinned toggle despite the clamped card overlapping the divider", () => {
+    // The collapsed shelf lists p1 and p3 as hidden rows: no node, no rect.
+    const shown = [pinnedHeader, thread("p2", "pinned"), divider, thread("source", "active")];
+    const items: SidebarListItem[] = [
+      pinnedHeader,
+      { kind: "thread", key: "p1", section: "pinned", hidden: true },
+      thread("p2", "pinned"),
+      { kind: "thread", key: "p3", section: "pinned", hidden: true },
+      divider,
+      thread("source", "active"),
+    ];
+    const { rects, activeIndex } = layout(shown, "source", sidebarMarkerId("pinned-divider"));
+    const sourceRect = rects[activeIndex]!;
+    const collisionRect = { ...sourceRect, top: 124, bottom: 206 };
+    const headerNode = {
+      previousElementSibling: {
+        querySelector: () => ({
+          getBoundingClientRect: () => ({ top: 68, bottom: 100, left: 0, right: 260 }),
+        }),
+      },
+    } as unknown as HTMLElement;
+    const args = {
+      ...collisionArgs(),
+      active: {
+        id: "source",
+        data: { current: {} },
+        rect: { current: { initial: sourceRect, translated: collisionRect } },
+      },
+      collisionRect,
+      pointerCoordinates: { x: 130, y: 84 },
+      droppableRects: new Map(shown.map((item, index) => [sidebarListItemId(item), rects[index]!])),
+      droppableContainers: shown.map((item, index) => ({
+        id: sidebarListItemId(item),
+        key: sidebarListItemId(item),
+        disabled: false,
+        data: { current: {} },
+        node: { current: item === pinnedHeader ? headerNode : null },
+        rect: { current: rects[index]! },
+      })),
+    };
+    expect(closestCenter(args)[0]?.id).not.toBe(sidebarMarkerId("pinned-header"));
+    const detector = createSidebarCollisionDetection(() => true, { items });
+    const overId = String(detector(args)[0]?.id);
+    expect(overId).toBe(sidebarMarkerId("pinned-header"));
+    const plan = planSidebarThreadDrop({
+      activeKey: "source",
+      activeSection: "active",
+      target: resolveSidebarDropTarget(items, "source", overId)!,
+      pinnedOrder: ["p1", "p2", "p3"],
+      pinnedKeysById: new Map([
+        ["p1", "gg"],
+        ["p2", "nn"],
+        ["p3", "tt"],
+      ]),
+      reorderableKeys: new Set(["source"]),
+      activeOrder: ["source"],
+      activeKeysById: new Map(),
+    });
+    expect(plan.kind).toBe("pin");
+    if (plan.kind !== "pin") return;
+    expect(plan.orderKey! < "gg").toBe(true);
+    expect(plan.extraAssignments).toEqual([]);
   });
 
   it.each([
