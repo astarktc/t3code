@@ -170,6 +170,24 @@ export function createSidebarCollisionDetection(
         }
       }
     }
+    // The clamped card stays below the toggle, so its center can select the divider.
+    const headerId = sidebarMarkerId("pinned-header");
+    const header = pointer
+      ? args.droppableContainers.find((container) => container.id === headerId)
+      : undefined;
+    const headerRect = header?.node.current?.previousElementSibling
+      ?.querySelector<HTMLElement>('[data-testid="sidebar-pinned-shelf-toggle"]')
+      ?.getBoundingClientRect();
+    if (
+      pointer &&
+      headerRect &&
+      pointer.x >= headerRect.left &&
+      pointer.x <= headerRect.right &&
+      pointer.y >= headerRect.top &&
+      pointer.y <= headerRect.bottom
+    ) {
+      nearest = headerId;
+    }
     nearest ??= closestCenter(args)[0]?.id;
     if (nearest === undefined) return [];
     if (nearest === active.id) return [{ id: nearest }];
