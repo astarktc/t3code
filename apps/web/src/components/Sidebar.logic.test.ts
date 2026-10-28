@@ -872,6 +872,107 @@ describe("Working shelf (beta)", () => {
       });
     });
 
+    describe("collapsed Pinned shelf", () => {
+      // A collapsed shelf keeps its pins as hidden rows, so a drop is placed in the full order.
+      const hiddenPin = (key: string): SidebarListItem => ({
+        kind: "thread",
+        key,
+        section: "pinned",
+        hidden: true,
+      });
+
+      it.each([null, "p2"])(
+        "prepends a collapsed-header drop before every pin with routed pin %s",
+        (routedPin) => {
+          const pinnedKeysById = new Map([
+            ["p1", "gg"],
+            ["p2", "nn"],
+            ["p3", "tt"],
+          ]);
+          const target = resolveSidebarDropTarget(
+            [
+              marker("pinned-header"),
+              ...["p1", "p2", "p3"].map((key) =>
+                key === routedPin ? row(key, "pinned") : hiddenPin(key),
+              ),
+              marker("pinned-divider"),
+              row("a1", "active"),
+            ],
+            "a1",
+            sidebarMarkerId("pinned-header"),
+          );
+          expect(target).not.toBeNull();
+          const plan = planSidebarThreadDrop({
+            activeKey: "a1",
+            activeSection: "active",
+            target: target!,
+            pinnedOrder: ["p1", "p2", "p3"],
+            pinnedKeysById,
+            reorderableKeys: new Set(["a1", "p1", "p2", "p3"]),
+            activeOrder: ["a1"],
+            activeKeysById: new Map(),
+          });
+          expect(plan.kind).toBe("pin");
+          if (plan.kind !== "pin") return;
+          expect(plan.extraAssignments).toEqual([]);
+          expect(plan.order).toEqual(["a1", "p1", "p2", "p3"]);
+          expect(plan.orderKey! < "gg").toBe(true);
+        },
+      );
+
+      it("keeps hidden keyless pins in place when a drop lands below the routed pin", () => {
+        const pins = [
+          { id: "hidden-new", createdAt: "2026-03-09T12:00:00.000Z", pinOrderKey: null },
+          { id: "routed", createdAt: "2026-03-09T11:00:00.000Z", pinOrderKey: null },
+          { id: "hidden-old", createdAt: "2026-03-09T10:00:00.000Z", pinOrderKey: null },
+        ];
+        const dropped = {
+          id: "dropped",
+          createdAt: "2026-03-09T13:00:00.000Z",
+          pinOrderKey: null,
+        };
+        const target = resolveSidebarDropTarget(
+          [
+            marker("pinned-header"),
+            ...sortPinnedThreadsForSidebar(pins).map((thread) =>
+              thread.id === "routed" ? row(thread.id, "pinned") : hiddenPin(thread.id),
+            ),
+            marker("pinned-divider"),
+            row("dropped", "active"),
+          ],
+          dropped.id,
+          sidebarMarkerId("pinned-divider"),
+        );
+        expect(target).not.toBeNull();
+        const plan = planSidebarThreadDrop({
+          activeKey: dropped.id,
+          activeSection: "active",
+          target: target!,
+          pinnedOrder: sortPinnedThreadsForSidebar(pins).map((thread) => thread.id),
+          pinnedKeysById: new Map(pins.map((thread) => [thread.id, thread.pinOrderKey])),
+          reorderableKeys: new Set([...pins, dropped].map((thread) => thread.id)),
+          activeOrder: [dropped.id],
+          activeKeysById: new Map(),
+        });
+        expect(plan.kind).toBe("pin");
+        if (plan.kind !== "pin") return;
+        const assignedKeys = new Map([
+          [dropped.id, plan.orderKey!],
+          ...plan.extraAssignments.map(({ id, orderKey }) => [id, orderKey] as const),
+        ]);
+        const persisted = [...pins, dropped].map((thread) => ({
+          ...thread,
+          pinOrderKey: assignedKeys.get(thread.id) ?? thread.pinOrderKey,
+        }));
+        expect(sortPinnedThreadsForSidebar(persisted).map((thread) => thread.id)).toEqual([
+          "hidden-new",
+          "routed",
+          "hidden-old",
+          "dropped",
+        ]);
+      });
+    });
+
     describe("reordering with cached offline configuration", () => {
       const onlineEnvironmentId = EnvironmentId.make("online");
       const offlineEnvironmentId = EnvironmentId.make("offline");
