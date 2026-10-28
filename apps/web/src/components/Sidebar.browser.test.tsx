@@ -230,6 +230,58 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+describe("sidebar collapsed Pinned shelf", () => {
+  it("keeps the open pin listed and gives hidden pins no row and no number", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    setLocalStorageItem("t3code:sidebar:pinned-expanded", false, Schema.Boolean);
+    stack.defer(() => removeLocalStorageItem("t3code:sidebar:pinned-expanded"));
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const web = project("web");
+    vi.mocked(useProjects).mockReturnValue([web]);
+    const pinned = { pinnedAt: "2026-01-01T00:00:00.000Z" };
+    const [open, hidden, active] = [0, 1, 2].map((index) => threadShell(web.id, index));
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      { ...open!, ...pinned },
+      { ...hidden!, ...pinned },
+      active!,
+    ]);
+    const threadRef = scopeThreadRef(open!.environmentId, open!.id);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn(),
+      routeDraftId: null,
+      routeThreadRef: threadRef,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const toggle = screen.getByTestId("sidebar-pinned-shelf-toggle");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(toggle.getByText("2")).toBeInTheDocument();
+    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+    await expect.element(screen.getByText("Thread 2").first()).toBeInTheDocument();
+    await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Control>}");
+    await expect.element(screen.getByText("Ctrl+2")).toBeVisible();
+    await expect.element(screen.getByText("Ctrl+3")).not.toBeInTheDocument();
+    await userEvent.keyboard("{/Control}");
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  });
+});
+
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
