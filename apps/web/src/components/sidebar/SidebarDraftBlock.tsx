@@ -22,6 +22,7 @@ import { markdownProseDirection } from "~/textDirection";
 import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
 import { resolveSidebarRowAccessibility } from "../Sidebar.logic";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import {
   composerDraftHasUserContent,
   DraftId,
@@ -337,6 +338,9 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   projectDisplayNameByKey: ReadonlyMap<string, string>;
   routeDraftId: string | null;
   layout: SidebarRowLayout;
+  /** Collapsed, the shelf lists only the draft you have open. */
+  expanded: boolean;
+  onToggleExpanded: () => void;
   onNavigateToDraft: (draftId: DraftId) => void;
   onDraftContextMenu: (
     draftId: DraftId,
@@ -344,6 +348,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
     source: ContextMenuSource,
   ) => void;
 }) {
+  const gt = useGT();
   const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
   const draftsByThreadKey = useComposerDraftStore(
     useShallow((store) =>
@@ -364,9 +369,23 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
     return null;
   }
   const cardHeight = `${draftCardHeightRem(props.layout)}rem`;
+  const visibleDrafts = props.expanded
+    ? drafts
+    : drafts.filter(({ draftId }) => draftId === props.routeDraftId);
   return (
     <>
-      {drafts.map(({ composer, draftId, session }) => {
+      <li data-thread-selection-safe className="mx-0.5 h-8 list-none">
+        <CollapsibleSectionHeader
+          data-sidebar-row="shelf:drafts"
+          onClick={props.onToggleExpanded}
+          expanded={props.expanded}
+          data-testid="sidebar-drafts-shelf-toggle"
+          accessory={<span className="font-normal tabular-nums">{drafts.length}</span>}
+        >
+          {gt({ context: "sidebar section" })`Drafts`}
+        </CollapsibleSectionHeader>
+      </li>
+      {visibleDrafts.map(({ composer, draftId, session }) => {
         const projectKey = `${session.environmentId}:${session.projectId}`;
         return (
           <SidebarDraftRow
