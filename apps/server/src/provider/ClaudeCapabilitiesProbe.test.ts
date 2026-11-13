@@ -116,6 +116,66 @@ it("drops strict MCP mode, and only that, next to an administrator's managed-mcp
   assert.equal(options.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
 });
 
+const gatewayModelPicker = {
+  replaceBuiltInOptions: true,
+  options: [{ model: "gateway-opus", label: "Gateway Opus", description: "Via the gateway" }],
+};
+
+it.effect.each([
+  {
+    name: "a gateway profile",
+    file: {
+      apiKeyHelper: "gateway-cli token",
+      env: { ANTHROPIC_BASE_URL: "https://gateway.example", ANTHROPIC_AUTH_TOKEN: "" },
+      modelPicker: gatewayModelPicker,
+      disableAllHooks: false,
+      hooks: { SessionStart: [] },
+      permissions: { defaultMode: "acceptEdits" },
+    },
+    settings: {
+      apiKeyHelper: "gateway-cli token",
+      env: { ANTHROPIC_BASE_URL: "https://gateway.example", ANTHROPIC_AUTH_TOKEN: "" },
+      modelPicker: gatewayModelPicker,
+      disableAllHooks: true,
+    },
+  },
+  {
+    name: "malformed keys",
+    file: {
+      apiKeyHelper: ["gateway-cli", "token"],
+      env: { ANTHROPIC_BASE_URL: "https://gateway.example", CLAUDE_CODE_MAX_CONTEXT_TOKENS: 1 },
+      modelPicker: { options: [{ label: "No model" }] },
+    },
+    // Upstream's own launch auth env (#53015) still carries the endpoint.
+    settings: { disableAllHooks: true, env: { ANTHROPIC_BASE_URL: "https://gateway.example" } },
+  },
+])("hands the probe the account and model keys of --settings: $name", ({ file, settings }) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const capturePath = path.join(workspace, "capture.json");
+    const binaryPath = yield* writeFakeClaudeCli(
+      workspace,
+      "claude-gateway",
+      makeFakeClaudeCliSource({ capturePath }),
+    );
+    const settingsPath = path.join(workspace, "gateway-settings.json");
+    yield* fileSystem.writeFileString(settingsPath, JSON.stringify(file));
+    yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath, launchArgs: `--settings ${settingsPath}` }),
+      { PATH: hostPath, HOME: workspace, CLAUDE_CONFIG_DIR: workspace },
+      workspace,
+      false,
+    );
+    // Forwarded keys travel in upstream's private settings file (#53015).
+    const captured = JSON.parse(yield* fileSystem.readFileString(capturePath)) as {
+      readonly settingsFile: string | undefined;
+    };
+    assert.deepEqual(JSON.parse(captured.settingsFile ?? ""), settings);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps the machine's slash commands while a workspace probe fails", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
