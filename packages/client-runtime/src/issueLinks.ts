@@ -10,6 +10,7 @@ import {
   LINEAR_KIND,
   parseLinearIssueUrl,
 } from "@t3tools/issue-tracker-linear/shared/issueUrl";
+import { PLANE_KIND, parsePlaneIssueUrl } from "@t3tools/issue-tracker-plane/shared/issueUrl";
 
 import { sourceControlClients } from "./sourceControlClients.ts";
 import type { EnvironmentProject } from "./state/shell.ts";
@@ -61,10 +62,19 @@ function parseIssueLink(
   return null;
 }
 
+const STANDALONE_ISSUE_URLS = [
+  { tracker: LINEAR_KIND, parse: parseLinearIssueUrl },
+  { tracker: PLANE_KIND, parse: parsePlaneIssueUrl },
+];
+
 function parseStandaloneIssueLink(url: string) {
   try {
-    const link = parseLinearIssueUrl(new URL(url));
-    return link === null ? null : { tracker: LINEAR_KIND, link };
+    const parsed = new URL(url);
+    for (const { tracker, parse } of STANDALONE_ISSUE_URLS) {
+      const link = parse(parsed);
+      if (link !== null) return { tracker, link };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -80,9 +90,12 @@ const LINEAR_LINK_HINT_PATTERN = new RegExp(
   "i",
 );
 
+/** Plane is self-hosted anywhere, so only its path names it: `/<slug>/browse/<KEY>`. */
+const PLANE_LINK_HINT_PATTERN = /\/browse\/[A-Z][A-Z0-9]*-[1-9]/;
+
 /** A cheap pre-check, so text without such a link never asks for the bindings. */
 export function mayContainStandaloneIssueLink(text: string): boolean {
-  return LINEAR_LINK_HINT_PATTERN.test(text);
+  return LINEAR_LINK_HINT_PATTERN.test(text) || PLANE_LINK_HINT_PATTERN.test(text);
 }
 
 /**
