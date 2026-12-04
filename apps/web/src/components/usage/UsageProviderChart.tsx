@@ -2,10 +2,12 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
-import type { DailyTotals, HourlyTotals } from "@t3tools/shared/usageMerge";
+import type { DailyTotals, HourlyTotals, MonthlyTotals } from "@t3tools/shared/usageMerge";
 import {
   formatDayShort,
   formatHourShort,
+  formatMonthLong,
+  formatMonthShort,
   formatTokens,
   formatUsd,
 } from "@t3tools/shared/usageFormat";
@@ -25,6 +27,12 @@ const VIEW_HEIGHT = 260;
 const TICK_COUNT = 4;
 const PLOT_TOP = 8;
 const NONE_LOADING: ReadonlySet<UsageSeriesKey> = new Set();
+const NO_MONTHS: readonly string[] = [];
+const NO_MONTHLY: readonly MonthlyTotals[] = [];
+/** A month's bar fills this share of its slot. */
+const BAR_FILL = 0.6;
+
+type UsagePeriodTotals = DailyTotals | HourlyTotals | MonthlyTotals;
 
 export type UsageChartMetric = "tokens" | "cost";
 
@@ -36,9 +44,13 @@ interface UsageProviderChartProps {
   readonly daily: readonly DailyTotals[];
   readonly hours: readonly string[];
   readonly hourly: readonly HourlyTotals[];
+  /** `YYYY-MM` months and their totals; read only at month resolution. */
+  readonly months?: readonly string[];
+  readonly monthly?: readonly MonthlyTotals[];
   readonly metric: UsageChartMetric;
   readonly referenceTime: string | undefined;
-  readonly resolution: "day" | "hour";
+  /** Days and hours plot as lines; months as one stacked bar each. */
+  readonly resolution: "day" | "hour" | "month";
   readonly timeZone: string;
   readonly hour12: boolean;
 }
@@ -57,7 +69,7 @@ interface Point {
 }
 
 function valueFor(
-  totals: DailyTotals | HourlyTotals | undefined,
+  totals: UsagePeriodTotals | undefined,
   key: UsageSeriesKey,
   metric: UsageChartMetric,
   groupBy: UsageGroupBy,
@@ -77,7 +89,7 @@ function bandOrder(groupBy: UsageGroupBy, series: readonly UsageSeries[]) {
 
 export function buildPeriodColumns(
   periods: readonly string[],
-  byPeriod: ReadonlyMap<string, DailyTotals | HourlyTotals>,
+  byPeriod: ReadonlyMap<string, UsagePeriodTotals>,
   metric: UsageChartMetric,
   groupBy: UsageGroupBy = "harness",
   series: readonly UsageSeries[] = [],
@@ -200,10 +212,15 @@ function chartScale(
   columns: readonly DayColumn[],
   loadingSeries: ReadonlySet<UsageSeriesKey>,
   minStep: number,
+  stacked = false,
 ) {
-  // Layered series each start at zero; summing peaks would waste plot height.
+  // Layered series each start at zero; summing peaks would waste plot height. Stacked bars
+  // reach their column's total.
   const peak = columns.reduce(
-    (max, column) => column.bands.reduce((inner, band) => Math.max(inner, band.value), max),
+    (max, column) =>
+      stacked
+        ? Math.max(max, column.total)
+        : column.bands.reduce((inner, band) => Math.max(inner, band.value), max),
     0,
   );
   return peak === 0 && loadingSeries.size > 0
@@ -217,7 +234,7 @@ function valueToY(value: number, max: number) {
 
 export function buildChart(
   periods: readonly string[],
-  byPeriod: ReadonlyMap<string, DailyTotals | HourlyTotals>,
+  byPeriod: ReadonlyMap<string, UsagePeriodTotals>,
   metric: UsageChartMetric,
   groupBy: UsageGroupBy,
   series: readonly UsageSeries[],
@@ -249,6 +266,52 @@ export function buildChart(
   });
 
   return { columns, scale, stepX, paths: paths.toSorted((a, b) => b.total - a.total) };
+}
+
+/**
+ * One bar per period, its segments stacked from the bottom in the series' reading order. Every
+ * period keeps its slot, so a period without usage is an empty slot rather than a gap closed up.
+ */
+export function buildStackedChart(
+  periods: readonly string[],
+  byPeriod: ReadonlyMap<string, UsagePeriodTotals>,
+  metric: UsageChartMetric,
+  groupBy: UsageGroupBy,
+  series: readonly UsageSeries[],
+  loadingSeries: ReadonlySet<UsageSeriesKey>,
+) {
+  const shown = new Set(series.map(({ key }) => key));
+  const columns = buildPeriodColumns(periods, byPeriod, metric, groupBy, series).map((column) => {
+    // A bar stacks only the series it shows, so its height and total agree with the tooltip.
+    const bands = column.bands.filter(({ key }) => shown.has(key));
+    return { bands, total: bands.reduce((sum, band) => sum + band.value, 0) };
+  });
+  const scale = chartScale(columns, loadingSeries, metric === "tokens" ? 1 : 0.01, true);
+  const slotWidth = periods.length === 0 ? 0 : VIEW_WIDTH / periods.length;
+  const barWidth = slotWidth * BAR_FILL;
+  const segments = columns.flatMap((column, periodIndex) => {
+    let base = 0;
+    return series.flatMap(({ key, color }) => {
+      const value = column.bands.find((band) => band.key === key)?.value ?? 0;
+      if (value <= 0) return [];
+      const top = valueToY(base + value, scale.max);
+      const bottom = valueToY(base, scale.max);
+      base += value;
+      return [
+        {
+          key,
+          period: periods[periodIndex] ?? "",
+          color,
+          loading: loadingSeries.has(key),
+          x: periodIndex * slotWidth + (slotWidth - barWidth) / 2,
+          y: top,
+          width: barWidth,
+          height: bottom - top,
+        },
+      ];
+    });
+  });
+  return { columns, scale, slotWidth, segments };
 }
 
 function UsageChartTooltip({
@@ -323,6 +386,7 @@ function UsageChartPlot({
   periods,
   columns,
   stepX,
+  slotWidth,
   series,
   loadingSeries,
   format,
@@ -332,6 +396,8 @@ function UsageChartPlot({
   readonly periods: readonly string[];
   readonly columns: readonly DayColumn[];
   readonly stepX: number;
+  /** Bars: each period owns an equal slot, hovered whole. Lines: periods are points. */
+  readonly slotWidth?: number;
   readonly series: readonly UsageSeries[];
   readonly loadingSeries: ReadonlySet<UsageSeriesKey>;
   readonly format: (value: number) => string;
@@ -346,7 +412,12 @@ function UsageChartPlot({
   const hoverIndex =
     hoverFraction === null || periods.length === 0
       ? null
-      : Math.min(periods.length - 1, Math.round(hoverFraction * (periods.length - 1)));
+      : Math.min(
+          periods.length - 1,
+          slotWidth === undefined
+            ? Math.round(hoverFraction * (periods.length - 1))
+            : Math.floor(hoverFraction * periods.length),
+        );
 
   const positionTooltip = () => {
     const plot = plotRef.current;
@@ -415,8 +486,19 @@ function UsageChartPlot({
         preserveAspectRatio="none"
         aria-hidden
       >
+        {hoverIndex === null || slotWidth === undefined ? null : (
+          <rect
+            x={hoverIndex * slotWidth}
+            y={PLOT_TOP}
+            width={slotWidth}
+            height={VIEW_HEIGHT - PLOT_TOP}
+            fill="currentColor"
+            fillOpacity={0.08}
+            className="text-muted-foreground"
+          />
+        )}
         {children}
-        {hoverIndex === null ? null : (
+        {hoverIndex === null || slotWidth !== undefined ? null : (
           <line
             x1={hoverIndex * stepX}
             x2={hoverIndex * stepX}
@@ -452,6 +534,8 @@ export function UsageProviderChart({
   daily,
   hours,
   hourly,
+  months = NO_MONTHS,
+  monthly = NO_MONTHLY,
   metric,
   referenceTime,
   resolution,
@@ -461,19 +545,26 @@ export function UsageProviderChart({
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
-  const periods = resolution === "hour" ? hours : days;
-  const totals: readonly (DailyTotals | HourlyTotals)[] = resolution === "hour" ? hourly : daily;
+  const periods = resolution === "hour" ? hours : resolution === "month" ? months : days;
+  const totals: readonly UsagePeriodTotals[] =
+    resolution === "hour" ? hourly : resolution === "month" ? monthly : daily;
   const byPeriod = new Map(
-    totals.map((entry) => ["hourStart" in entry ? entry.hourStart : entry.day, entry]),
+    totals.map((entry) => [
+      "hourStart" in entry ? entry.hourStart : "month" in entry ? entry.month : entry.day,
+      entry,
+    ]),
   );
-  const { columns, scale, paths, stepX } = buildChart(
-    periods,
-    byPeriod,
-    metric,
-    groupBy,
-    series,
-    loadingSeries,
-  );
+  const chart =
+    resolution === "month"
+      ? {
+          kind: "bars" as const,
+          ...buildStackedChart(periods, byPeriod, metric, groupBy, series, loadingSeries),
+        }
+      : {
+          kind: "lines" as const,
+          ...buildChart(periods, byPeriod, metric, groupBy, series, loadingSeries),
+        };
+  const { columns, scale } = chart;
 
   const toY = (value: number) => valueToY(value, scale.max);
   const seriesClassName = (loading: boolean) =>
@@ -482,19 +573,28 @@ export function UsageProviderChart({
   const formatPeriod = (period: string) =>
     resolution === "hour"
       ? formatHourShort(period, timeZone, hour12, locale)
-      : formatDayShort(period, locale);
+      : resolution === "month"
+        ? formatMonthShort(period, locale)
+        : formatDayShort(period, locale);
   const formatTooltipPeriod = (period: string) =>
     resolution === "hour" && referenceTime !== undefined
       ? formatRelativeHourShort(period, referenceTime, timeZone, hour12, m, locale)
-      : formatPeriod(period);
+      : resolution === "month"
+        ? formatMonthLong(period, locale)
+        : formatPeriod(period);
   const groupCaption = {
     harness: {
       hour: { tokens: gt`Hourly processed tokens by provider`, cost: gt`Hourly cost by provider` },
       day: { tokens: gt`Daily processed tokens by provider`, cost: gt`Daily cost by provider` },
+      month: {
+        tokens: gt`Monthly processed tokens by provider`,
+        cost: gt`Monthly cost by provider`,
+      },
     },
     family: {
       hour: { tokens: gt`Hourly processed tokens by model`, cost: gt`Hourly cost by model` },
       day: { tokens: gt`Daily processed tokens by model`, cost: gt`Daily cost by model` },
+      month: { tokens: gt`Monthly processed tokens by model`, cost: gt`Monthly cost by model` },
     },
     environment: {
       hour: {
@@ -504,6 +604,10 @@ export function UsageProviderChart({
       day: {
         tokens: gt`Daily processed tokens by environment`,
         cost: gt`Daily cost by environment`,
+      },
+      month: {
+        tokens: gt`Monthly processed tokens by environment`,
+        cost: gt`Monthly cost by environment`,
       },
     },
   } as const;
@@ -528,7 +632,8 @@ export function UsageProviderChart({
         <UsageChartPlot
           periods={periods}
           columns={columns}
-          stepX={stepX}
+          stepX={chart.kind === "lines" ? chart.stepX : 0}
+          {...(chart.kind === "bars" ? { slotWidth: chart.slotWidth } : {})}
           series={series}
           loadingSeries={loadingSeries}
           format={format}
@@ -551,45 +656,75 @@ export function UsageProviderChart({
             );
           })}
 
-          {paths.map(({ key, color, loading, area }) => (
-            <path
-              key={key}
-              d={area}
-              className={seriesClassName(loading)}
-              fill={color}
-              fillOpacity={0.12}
-            />
-          ))}
-          {paths.map(({ key, color, loading, line }) => (
-            <path
-              key={key}
-              d={line}
-              className={seriesClassName(loading)}
-              fill="none"
-              stroke={color}
-              strokeWidth={2}
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
+          {chart.kind === "bars"
+            ? chart.segments.map(({ key, period, color, loading, x, y, width, height }) => (
+                <rect
+                  key={`${period}:${key}`}
+                  data-usage-bar={period}
+                  data-usage-series={key}
+                  x={x}
+                  y={y}
+                  width={width}
+                  height={height}
+                  className={seriesClassName(loading)}
+                  fill={color}
+                />
+              ))
+            : null}
+          {chart.kind === "lines"
+            ? chart.paths.map(({ key, color, loading, area }) => (
+                <path
+                  key={key}
+                  d={area}
+                  className={seriesClassName(loading)}
+                  fill={color}
+                  fillOpacity={0.12}
+                />
+              ))
+            : null}
+          {chart.kind === "lines"
+            ? chart.paths.map(({ key, color, loading, line }) => (
+                <path
+                  key={key}
+                  d={line}
+                  className={seriesClassName(loading)}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))
+            : null}
         </UsageChartPlot>
       </div>
 
-      <div
-        aria-hidden
-        className="flex justify-between pl-16 text-3xs text-muted-foreground uppercase"
-      >
-        <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
-        <span>
-          {periods[Math.floor(periods.length / 2)] === undefined
-            ? ""
-            : formatPeriod(periods[Math.floor(periods.length / 2)] ?? "")}
-        </span>
-        <span>
-          {periods[periods.length - 1] === undefined
-            ? ""
-            : formatPeriod(periods[periods.length - 1] ?? "")}
-        </span>
-      </div>
+      {chart.kind === "bars" ? (
+        // Every month is labelled under its own slot.
+        <div aria-hidden className="flex pl-16 text-3xs text-muted-foreground uppercase">
+          {periods.map((period) => (
+            <span key={period} className="min-w-0 flex-1 truncate text-center">
+              {formatPeriod(period)}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <div
+          aria-hidden
+          className="flex justify-between pl-16 text-3xs text-muted-foreground uppercase"
+        >
+          <span>{periods[0] === undefined ? "" : formatPeriod(periods[0])}</span>
+          <span>
+            {periods[Math.floor(periods.length / 2)] === undefined
+              ? ""
+              : formatPeriod(periods[Math.floor(periods.length / 2)] ?? "")}
+          </span>
+          <span>
+            {periods[periods.length - 1] === undefined
+              ? ""
+              : formatPeriod(periods[periods.length - 1] ?? "")}
+          </span>
+        </div>
+      )}
 
       {/* The plot and its axes are hover-only; this carries the same figures for screen readers.
           sr-only sits on a wrapper: Firefox does not clip a table's caption by the table's own box. */}
@@ -598,7 +733,9 @@ export function UsageProviderChart({
           <caption>{groupCaption[groupBy][resolution][metric]}</caption>
           <thead>
             <tr>
-              <th scope="col">{resolution === "hour" ? gt`Hour` : gt`Day`}</th>
+              <th scope="col">
+                {resolution === "hour" ? gt`Hour` : resolution === "month" ? gt`Month` : gt`Day`}
+              </th>
               {series.map(({ key, label: seriesLabel }) => (
                 <th key={key} scope="col">
                   {seriesLabel}

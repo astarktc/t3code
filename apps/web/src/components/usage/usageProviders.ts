@@ -1,7 +1,7 @@
 import type { EnvironmentId, UsageProviderKind } from "@t3tools/contracts";
 
 import { PROVIDER_DISPLAY_NAMES, ProviderDriverKind } from "@t3tools/contracts";
-import type { DailyTotals, HourlyTotals } from "@t3tools/shared/usageMerge";
+import type { DailyTotals, HourlyTotals, MonthlyTotals } from "@t3tools/shared/usageMerge";
 import {
   MODEL_FAMILY_LABEL,
   MODEL_FAMILY_ORDER,
@@ -178,9 +178,9 @@ export function seriesFor(
     }));
 }
 
-/** A day's or hour's totals per series of the grouping. */
+/** A day's, hour's or month's totals per series of the grouping. */
 export function periodSeriesTotals(
-  period: DailyTotals | HourlyTotals | undefined,
+  period: DailyTotals | HourlyTotals | MonthlyTotals | undefined,
   groupBy: UsageGroupBy,
 ): ReadonlyMap<UsageSeriesKey, { costUsd: number; totalTokens: number }> | undefined {
   return groupBy === "family"
