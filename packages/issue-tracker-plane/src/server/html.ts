@@ -139,8 +139,11 @@ function item(node: Element, lead: string): string {
   return lead + indent(body, " ".repeat(lead.length)).slice(lead.length);
 }
 
-function list(node: Element): string {
+/** `alternate` takes the other marker, which keeps a list apart from the same kind right before it. */
+function list(node: Element, alternate = false): string {
   const ordered = node.tagName === "ol";
+  const bullet = alternate ? "*" : "-";
+  const delimiter = alternate ? ")" : ".";
   const tasks = attr(node, "data-type") === "taskList";
   const start = Number(attr(node, "start") ?? 1) || 1;
   return kids(node)
@@ -153,9 +156,9 @@ function list(node: Element): string {
           (grand) =>
             !(isElement(grand) && (grand.tagName === "label" || grand.tagName === "input")),
         );
-        return item({ ...child, childNodes: [...content] }, `- [${done ? "x" : " "}] `);
+        return item({ ...child, childNodes: [...content] }, `${bullet} [${done ? "x" : " "}] `);
       }
-      return item(child, ordered ? `${start + index}. ` : "- ");
+      return item(child, ordered ? `${start + index}${delimiter} ` : `${bullet} `);
     })
     .join("\n");
 }
@@ -233,16 +236,27 @@ function block(node: Element): string {
 function blocks(nodes: ReadonlyArray<Node>, separator = "\n\n"): string {
   const out: string[] = [];
   let run: Node[] = [];
+  // Markdown joins neighbouring lists with the same marker into one, so the next one alternates.
+  let previousList = null as { readonly tag: string; readonly alternate: boolean } | null;
   const flush = () => {
     const text = escapeLineStarts(run.map(inline).join("").trim());
-    if (text.length > 0) out.push(text);
+    if (text.length > 0) {
+      out.push(text);
+      previousList = null;
+    }
     run = [];
   };
   for (const node of nodes) {
     if (isBlock(node)) {
       flush();
-      const text = block(node as Element);
-      if (text.length > 0) out.push(text);
+      const element = node as Element;
+      const isList = element.tagName === "ul" || element.tagName === "ol";
+      const alternate = isList && previousList?.tag === element.tagName && !previousList.alternate;
+      const text = isList ? list(element, alternate) : block(element);
+      if (text.length > 0) {
+        out.push(text);
+        previousList = isList ? { tag: element.tagName, alternate } : null;
+      }
     } else run.push(node);
   }
   flush();

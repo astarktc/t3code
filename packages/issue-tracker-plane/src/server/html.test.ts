@@ -37,6 +37,13 @@ describe("htmlToMarkdown", () => {
       ),
     ).toBe("| a | b\\|c |\n| --- | --- |\n| 1 |  |");
     expect(htmlToMarkdown(null)).toBe("");
+    // Neighbouring lists stay apart: the same marker would join them into one list.
+    const lists =
+      '<p>After</p><ul><li><p>Reference</p></li></ul><ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Done</p></li></ul><ol><li><p>a</p></li></ol><ol><li><p>b</p></li></ol>';
+    expect(htmlToMarkdown(lists)).toBe("After\n\n- Reference\n\n* [x] Done\n\n1. a\n\n1) b");
+    expect(markdownToHtml(htmlToMarkdown(lists))).toBe(
+      '<p>After</p>\n<ul>\n<li>Reference</li>\n</ul>\n<ul data-type="taskList">\n<li data-type="taskItem" data-checked="true"> Done</li>\n</ul>\n<ol>\n<li>a</li>\n</ol>\n<ol>\n<li>b</li>\n</ol>',
+    );
     expect(htmlToMarkdown("<p></p>")).toBe("");
   });
 });
