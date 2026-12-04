@@ -122,6 +122,30 @@ const Comment = Schema.Struct({
 });
 export type PlaneComment = typeof Comment.Type;
 
+/**
+ * One change Plane logged on a work item: the field and the ids of what it changed from and to.
+ * The values themselves stay behind: a description edit carries both whole bodies.
+ */
+const Activity = projection({
+  id: Schema.String,
+  field: Schema.optional(Schema.NullOr(Schema.String)),
+  old_identifier: Schema.optional(Schema.NullOr(Schema.String)),
+  new_identifier: Schema.optional(Schema.NullOr(Schema.String)),
+  actor: Schema.optional(Schema.NullOr(Schema.Union([User, Schema.String]))),
+  created_at: Schema.String,
+});
+export type PlaneActivity = typeof Activity.schema.Type;
+
+const ActivityValue = projection({
+  id: Schema.String,
+  new_value: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+/** Plane's work-item search answers names and ids alone, never a page. */
+const SearchHits = Schema.Struct({
+  issues: Schema.Array(Schema.Struct({ id: Schema.String })),
+});
+
 const Page = <S extends Schema.Top>(item: S) =>
   Schema.Struct({
     results: Schema.Array(item),
@@ -271,6 +295,29 @@ export class PlaneApi extends Context.Service<
       readonly perPage: number;
       readonly cursor?: string | undefined;
     }) => Effect.Effect<PlanePage<PlaneComment>, IssueTrackerError>;
+    /**
+     * Newest first: what Plane logged on a work item besides its comments, reactions and votes.
+     */
+    readonly activities: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+      readonly perPage: number;
+    }) => Effect.Effect<PlanePage<PlaneActivity>, IssueTrackerError>;
+    /** What one logged change set its field to, such as a new title. */
+    readonly activityValue: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+      readonly activityId: string;
+    }) => Effect.Effect<string | null, IssueTrackerError>;
+    /**
+     * The ids of a project's work items whose title or project identifier holds the text, or
+     * whose number stands whole in it, at most `limit` of them, in no particular order.
+     */
+    readonly searchWorkItems: (input: {
+      readonly projectId: string;
+      readonly query: string;
+      readonly limit: number;
+    }) => Effect.Effect<ReadonlyArray<string>, IssueTrackerError>;
     readonly states: (
       projectId: string,
     ) => Effect.Effect<ReadonlyArray<PlaneState>, IssueTrackerError>;
@@ -565,6 +612,32 @@ export const make = Effect.gen(function* () {
       },
     }).pipe(Effect.map(toPage));
 
+  const activities: PlaneApi["Service"]["activities"] = (input) =>
+    send("activities", Page(Activity.schema), {
+      method: "GET",
+      path: `projects/${encodeURIComponent(input.projectId)}/work-items/${encodeURIComponent(input.workItemId)}/activities/`,
+      query: {
+        per_page: input.perPage,
+        order_by: "-created_at",
+        expand: "actor",
+        fields: Activity.fields,
+      },
+    }).pipe(Effect.map(toPage));
+
+  const activityValue: PlaneApi["Service"]["activityValue"] = (input) =>
+    send("activityValue", ActivityValue.schema, {
+      method: "GET",
+      path: `projects/${encodeURIComponent(input.projectId)}/work-items/${encodeURIComponent(input.workItemId)}/activities/${encodeURIComponent(input.activityId)}/`,
+      query: { fields: ActivityValue.fields },
+    }).pipe(Effect.map((activity) => activity.new_value ?? null));
+
+  const searchWorkItems: PlaneApi["Service"]["searchWorkItems"] = (input) =>
+    send("searchWorkItems", SearchHits, {
+      method: "GET",
+      path: "work-items/search/",
+      query: { search: input.query, project_id: input.projectId, limit: input.limit },
+    }).pipe(Effect.map((answer) => answer.issues.map((hit) => hit.id)));
+
   const states: PlaneApi["Service"]["states"] = (projectId) =>
     Effect.flatMap(storedSite("states"), (site) =>
       keep(
@@ -631,6 +704,9 @@ export const make = Effect.gen(function* () {
     workItemRef,
     workItemDescription,
     comments,
+    activities,
+    activityValue,
+    searchWorkItems,
     states,
     labels,
     members,
