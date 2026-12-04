@@ -185,6 +185,8 @@ import {
   mayContainStandaloneIssueLink,
   resolveIssueLinkTarget,
 } from "@t3tools/client-runtime/issue-links";
+import { issueKeyLinker, mayContainIssueKey } from "@t3tools/client-runtime/issue-key-links";
+import { linkIssueKeys } from "../markdown/issueKeyLinks";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   startDeferredChangeRequestLinkOpen,
@@ -769,10 +771,16 @@ function useChatMarkdownState(
   // Only text naming a standalone tracker asks for its bindings, whose read probes the tracker.
   const issueTrackers =
     useEnvironmentQuery(
-      issuesEnabled && environmentId !== null && mayContainStandaloneIssueLink(text)
+      issuesEnabled &&
+        environmentId !== null &&
+        (mayContainStandaloneIssueLink(text) || mayContainIssueKey(text))
         ? issueTrackerEnvironment.connections({ environmentId, input: {} })
         : null,
     ).data ?? undefined;
+  const issueKeys =
+    issueTrackers === undefined
+      ? null
+      : issueKeyLinker({ projects: issueProjects, trackers: issueTrackers });
   const [preferredEditor] = usePreferredEditor(availableEditors);
   const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor, messages);
   const openInPreferredEditor = useOpenInPreferredEditor(environmentId, availableEditors, cwd);
@@ -1167,6 +1175,7 @@ function useChatMarkdownState(
     projects,
     issueProjects,
     issueTrackers,
+    issueKeys,
     linkedThreadPullRequestFor,
     resolveThreadPullRequest,
     resolvedTheme,
@@ -1426,7 +1435,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const pullRequestCopy =
         pullRequestAutolink === "commit"
           ? /\/commit\/([0-9a-f]{7,40})$/iu.exec(href ?? "")?.[1]
-          : pullRequestAutolink === "reference" || pullRequestAutolink === "mention"
+          : pullRequestAutolink === "reference" ||
+              pullRequestAutolink === "mention" ||
+              // A bare work-item key copies as the key, without a favicon, as a reference does.
+              (props as Record<string, unknown>)["data-issue-key-autolink"] !== undefined
             ? plainHastText(node)
             : undefined;
       const isPullRequestAutolink = pullRequestCopy !== undefined;
@@ -2206,10 +2218,14 @@ const MarkdownSource = memo(function MarkdownSource({
     if (cache) render.remember(text, entry);
   }, [render, text, entry, cache]);
   const islandState = use(ChatMarkdownRendererContext);
+  const tree =
+    islandState?.issueKeys && !markdown.extensions.inert
+      ? linkIssueKeys(entry.tree, islandState.issueKeys)
+      : entry.tree;
   return (
     <ChatMarkdownTextContext value={text}>
       {islandState
-        ? renderHastWithIslands(entry.tree, markdownIslandOptions(islandState))
+        ? renderHastWithIslands(tree, markdownIslandOptions(islandState))
         : render.element(entry)}
     </ChatMarkdownTextContext>
   );
