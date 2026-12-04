@@ -61,6 +61,74 @@ const item = (sequence: number, fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 
+/** Plane's activity log as its serializer answers it, oldest first; the reply is newest first. */
+const activity = (
+  id: string,
+  field: string | null,
+  change: {
+    readonly old?: string | null;
+    readonly new?: string | null;
+    readonly oldId?: string | null;
+    readonly newId?: string | null;
+  } = {},
+) => ({
+  id,
+  verb: field === null ? "created" : "updated",
+  field,
+  old_value: change.old ?? null,
+  new_value: change.new ?? null,
+  old_identifier: change.oldId ?? null,
+  new_identifier: change.newId ?? null,
+  actor: JULIUS,
+  created_at: "2026-12-03T18:09:31.694183-06:00",
+});
+const ACTIVITIES = [
+  activity("a_created", null),
+  activity("a_rename_1", "name", { old: "Draft", new: "Item 438 first" }),
+  activity("a_backlog", "state", {
+    old: "Backlog",
+    new: "In Progress",
+    oldId: BACKLOG.id,
+    newId: STARTED.id,
+  }),
+  activity("a_bug", "labels", { old: "", new: "bug", newId: BUG.id }),
+  activity("a_rename_2", "name", { old: "Item 438 first", new: "Item 438 second" }),
+  activity("a_theo", "assignees", { old: "", new: "theo", newId: THEO.id }),
+  activity("a_done", "state", {
+    old: "In Progress",
+    new: "Done",
+    oldId: STARTED.id,
+    newId: DONE.id,
+  }),
+  activity("a_paused", "state", { old: "Done", new: "Paused", oldId: DONE.id, newId: PAUSED.id }),
+  activity("a_untheo", "assignees", { old: "theo", new: "", oldId: THEO.id }),
+  activity("a_unbug", "labels", { old: "bug", new: "", oldId: BUG.id }),
+  activity("a_describe", "description", { old: "<p>a</p>", new: "<p>b</p>" }),
+  activity("a_rename_3", "name", { old: "Item 438 second", new: "Item 438 third" }),
+  activity("a_relate", "relates_to", { old: "", new: "QM-1", oldId: "i_1" }),
+  activity("a_rename", "name", { old: "Item 438 third", new: "Item 438" }),
+  activity("a_cancel", "state", {
+    old: "Paused",
+    new: "Cancelled",
+    oldId: PAUSED.id,
+    newId: CANCELLED.id,
+  }),
+  // A state since deleted from the project: its group is unknown.
+  activity("a_gone", "state", {
+    old: "Cancelled",
+    new: "Archived",
+    oldId: CANCELLED.id,
+    newId: "s_gone",
+  }),
+];
+const event = (id: string, kind: string, detail: string | null) => ({
+  id,
+  kind,
+  actor: { login: "julius", name: "julius", avatarUrl: null },
+  createdAt: "2026-12-03T18:09:31.694183-06:00",
+  detail,
+});
+
 const page = (results: ReadonlyArray<unknown>, next: string | null = null, total?: number) => ({
   results,
   next_cursor: next ?? "0:1:0",
@@ -308,9 +376,125 @@ describe("PlaneIssueTracker", () => {
     }),
   );
 
+  it.effect(
+    "narrows a listing by Plane's own search, reading pages until every hit is listed",
+    () =>
+      Effect.gen(function* () {
+        // Plane's search answers these fields alone, in no particular order.
+        const hit = (sequence: number) => ({
+          name: `Item ${sequence}`,
+          id: `i_${sequence}`,
+          sequence_id: sequence,
+          project__identifier: "QM",
+          project_id: QM.id,
+          workspace__slug: "acme",
+        });
+        let hits = [hit(2), hit(5)];
+        let searching = "item";
+        let pages: Record<string, unknown> = {
+          "": page([item(6), item(5), item(4, { state: DONE })], "100:1:0"),
+          "100:1:0": page([item(3), item(2), item(1)], "100:2:0"),
+          "100:2:0": page([item(12), item(0)], null),
+        };
+        const keys = (listed: { readonly items: ReadonlyArray<{ readonly key: string }> }) =>
+          listed.items.map((entry) => entry.key);
+        const { tracker, requests } = fakePlane({
+          [`GET ${WS}/projects/`]: () => page([QM]),
+          [`GET ${WS}/work-items/search/`]: ({ query }) => {
+            expect(query.get("search")).toBe(searching);
+            expect(query.get("project_id")).toBe(QM.id);
+            expect(query.get("limit")).toBe("100");
+            return { issues: hits };
+          },
+          [`GET ${WS}/projects/p_qm/work-items/`]: ({ query }) => pages[query.get("cursor") ?? ""],
+        });
+        const api = yield* tracker;
+        expect(api.capabilities.search).toBe(true);
+        const listed = yield* api.listIssues({ ...listInput, query: " item " });
+        expect(listed.items.map((entry) => entry.key)).toEqual(["QM-5", "QM-2"]);
+        expect(listed.nextCursor).toBeNull();
+        expect(requests.map((request) => request.path)).toEqual([
+          `${WS}/projects/`,
+          `${WS}/work-items/search/`,
+          `${WS}/projects/p_qm/work-items/`,
+          `${WS}/projects/p_qm/work-items/`,
+        ]);
+
+        // No hit, no listing.
+        hits = [];
+        requests.length = 0;
+        expect((yield* api.listIssues({ ...listInput, query: "item" })).items).toEqual([]);
+        expect(requests.map((request) => request.path)).toEqual([`${WS}/work-items/search/`]);
+
+        // A full answer may have left matches out, so the listing matches the text itself.
+        hits = Array.from({ length: 100 }, (_, index) => hit(1_000 + index));
+        const broad = yield* api.listIssues({ ...listInput, query: "item", state: "open" });
+        expect(broad.items.map((entry) => entry.key)).toEqual([
+          "QM-6",
+          "QM-5",
+          "QM-3",
+          "QM-2",
+          "QM-1",
+          "QM-12",
+          "QM-0",
+        ]);
+
+        // That match is Plane's own: a title or the project identifier holding the text, or the
+        // work item's number standing whole in it. A full answer finds what a short one does.
+        const others = (count: number) =>
+          Array.from({ length: count }, (_, index) => hit(2_000 + index));
+        searching = "release 1";
+        hits = [hit(1), ...others(98)];
+        expect(keys(yield* api.listIssues({ ...listInput, query: searching }))).toEqual(["QM-1"]);
+        hits = [hit(1), ...others(99)];
+        expect(keys(yield* api.listIssues({ ...listInput, query: searching }))).toEqual(["QM-1"]);
+        // A full answer that left QM-1 out still finds it, by its number alone.
+        hits = others(100);
+        expect(keys(yield* api.listIssues({ ...listInput, query: searching }))).toEqual(["QM-1"]);
+        // QM-12's key holds "QM-1", but Plane matches the number 1 alone.
+        searching = "QM-1";
+        expect(keys(yield* api.listIssues({ ...listInput, query: searching }))).toEqual(["QM-1"]);
+
+        // A later slice carries on from the hits the earlier ones listed, and stops after the
+        // last. A hit another filter leaves out was listed all the same.
+        const run = (from: number, to: number, fields: Record<string, unknown> = {}) =>
+          Array.from({ length: to - from + 1 }, (_, index) => item(from + index, fields));
+        searching = "item";
+        hits = run(100, 139).map((entry) => hit(entry.sequence_id));
+        pages = {
+          "": page([...run(100, 129), ...run(130, 131, { state: DONE })], "p1"),
+          p1: page([...run(132, 135), item(50)], "p2"),
+          p2: page(run(136, 137), "p3"),
+          p3: page([item(138), item(139, { state: DONE })], "p4"),
+          p4: page([item(40)], "p5"),
+          p5: page([item(41)], "p6"),
+          p6: page([item(42)], "p7"),
+          p7: page([item(43)], null),
+        };
+        const first = yield* api.listIssues({ ...listInput, query: searching, state: "open" });
+        expect(keys(first)).toEqual(run(100, 129).map((entry) => `QM-${entry.sequence_id}`));
+        expect(first.nextCursor).not.toBeNull();
+        requests.length = 0;
+        const rest = yield* api.listIssues({
+          ...listInput,
+          query: searching,
+          state: "open",
+          cursor: first.nextCursor!,
+        });
+        expect(keys(rest)).toEqual(run(132, 138).map((entry) => `QM-${entry.sequence_id}`));
+        expect(rest.nextCursor).toBeNull();
+        expect(
+          requests.flatMap((request) =>
+            request.path === `${WS}/projects/p_qm/work-items/` ? [request.query.get("cursor")] : [],
+          ),
+        ).toEqual(["p1", "p2", "p3"]);
+      }),
+  );
+
   it.effect("reads a work item with its comments and its project's workflow", () =>
     Effect.gen(function* () {
-      const { tracker } = fakePlane({
+      const renamed = (id: string, title: string) => () => ({ id, new_value: title });
+      const { tracker, requests } = fakePlane({
         "GET /api/v1/users/me/": () => JULIUS,
         [`GET ${WS}/work-items/QM-438/`]: () =>
           item(438, {
@@ -336,8 +520,36 @@ describe("PlaneIssueTracker", () => {
         },
         [`GET ${WS}/projects/p_qm/states/`]: () =>
           page([PAUSED, DONE, TRIAGE, CANCELLED, STARTED, BACKLOG]),
+        [`GET ${WS}/projects/p_qm/work-items/i_438/activities/`]: ({ query }) => {
+          expect(query.get("order_by")).toBe("-created_at");
+          expect(query.get("expand")).toBe("actor");
+          // A description edit's values are both whole bodies.
+          const fields = query.get("fields")?.split(",") ?? [];
+          expect(fields).toContain("new_identifier");
+          expect(fields).not.toContain("old_value");
+          expect(fields).not.toContain("new_value");
+          return page(ACTIVITIES.toReversed());
+        },
+        [`GET ${WS}/projects/p_qm/labels/`]: () => page([BUG]),
+        [`GET ${WS}/members/`]: () => [JULIUS, THEO],
+        // Only the newest renames are read for their titles, and one of those reads fails.
+        [`GET ${WS}/projects/p_qm/work-items/i_438/activities/a_rename/`]: renamed(
+          "a_rename",
+          "Item 438",
+        ),
+        [`GET ${WS}/projects/p_qm/work-items/i_438/activities/a_rename_3/`]: () =>
+          Response.json({ error: "Boom" }, { status: 500 }),
+        [`GET ${WS}/projects/p_qm/work-items/i_438/activities/a_rename_2/`]: renamed(
+          "a_rename_2",
+          "Item 438 second",
+        ),
+        [`GET ${WS}/projects/p_qm/work-items/i_438/activities/a_rename_1/`]: renamed(
+          "a_rename_1",
+          "Item 438 first",
+        ),
       });
       const api = yield* tracker;
+      expect(api.capabilities.events).toBe(true);
       expect(yield* api.getIssueLink({ ...target, key: "QM-438" })).toEqual({
         title: "Item 438",
         url: "https://plane.acme.test/acme/browse/QM-438/",
@@ -357,6 +569,23 @@ describe("PlaneIssueTracker", () => {
         closedAt: "2026-12-03T00:00:00Z",
         comments: [{ id: "c1", author: { login: "theo" }, body: "Hi `x`", url: null }],
       });
+      expect(detail.events).toEqual([
+        event("a_rename_1", "renamed", null),
+        event("a_backlog", "state-changed", "In Progress"),
+        event("a_bug", "labeled", "bug"),
+        event("a_rename_2", "renamed", "Item 438 second"),
+        event("a_theo", "assigned", "theo"),
+        event("a_done", "closed", "Done"),
+        event("a_paused", "reopened", "Paused"),
+        event("a_untheo", "unassigned", "theo"),
+        event("a_unbug", "unlabeled", "bug"),
+        event("a_rename_3", "renamed", null),
+        event("a_rename", "renamed", "Item 438"),
+        event("a_cancel", "closed", "Cancelled"),
+        // A state since deleted from the project has neither a group nor a name.
+        event("a_gone", "state-changed", null),
+      ]);
+      expect(requests.filter((request) => request.path.includes("/activities/a_")).length).toBe(3);
       // Workflow order by group, then Plane's sequence; intake triage is not a workflow state.
       expect(detail.states.map((entry) => entry.name)).toEqual([
         "Backlog",
