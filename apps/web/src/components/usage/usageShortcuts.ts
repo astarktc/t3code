@@ -2,6 +2,7 @@ import { msg } from "gt-react";
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import type { UsageChartMetric } from "./UsageProviderChart";
 import type { UsageGroupBy } from "./usageProviders";
+import { MONTHS_WINDOW_DAYS } from "./usagePagePreferences";
 import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybindings";
 
 export const GROUP_BY_OPTIONS = [
@@ -26,6 +27,7 @@ export const WINDOW_OPTIONS = [
   { days: 7, label: msg("7 days"), command: "usage.period.week" },
   { days: 30, label: msg("30 days"), command: "usage.period.month" },
   { days: 90, label: msg("90 days"), command: "usage.period.quarter" },
+  { days: MONTHS_WINDOW_DAYS, label: msg("13 Mo"), command: "usage.period.year" },
 ] as const;
 
 export function resolveUsageShortcut(

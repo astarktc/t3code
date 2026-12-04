@@ -6,8 +6,10 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
+import { enumerateMonths, formatMonthLong } from "@t3tools/shared/usageFormat";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 
@@ -15,6 +17,7 @@ const testState = vi.hoisted(() => ({
   useUsage: vi.fn(),
   groupBy: "harness" as UsageGroupBy,
   metric: "cost" as "cost" | "limits",
+  windowDays: 30 as 30 | 396,
 }));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
@@ -40,7 +43,7 @@ vi.mock(import("./usagePagePreferences"), async (original) => {
     readUsagePagePreferences: () => ({
       ...actual.readUsagePagePreferences(),
       metric: testState.metric,
-      windowDays: 30,
+      windowDays: testState.windowDays,
       groupBy: testState.groupBy,
     }),
     saveUsagePagePreferences: vi.fn(),
@@ -132,13 +135,16 @@ describe("UsagePage grouping", () => {
     groupBy: UsageGroupBy,
     metric: "cost" | "limits" = "cost",
     {
+      windowDays = 30,
       environmentsFor = testEnvironment,
     }: {
+      readonly windowDays?: 30 | 396;
       readonly environmentsFor?: (window: UsageSummaryInput) => ReturnType<typeof testEnvironment>;
     } = {},
   ) {
     testState.groupBy = groupBy;
     testState.metric = metric;
+    testState.windowDays = windowDays;
     testState.useUsage.mockReset();
     testState.useUsage.mockImplementation((window: UsageSummaryInput) => {
       const environments = environmentsFor(window);
@@ -225,6 +231,63 @@ describe("UsagePage grouping", () => {
     expect(text).toContain("Test environment6 sessions$30.00");
     expect(text).toContain("Work Mac2 sessions$5.00");
     expect(text).not.toContain("Claude Code");
+  });
+
+  it("draws 13 Mo as one stacked bar per month and breaks it down by month", async () => {
+    await using _screen = await renderPage("harness", "cost", {
+      windowDays: 396,
+      environmentsFor: (window) => [
+        environment("test-environment", "Test environment", {
+          ...summary,
+          sinceDay: window.sinceDay,
+          untilDay: window.untilDay,
+          buckets: [
+            bucket({ day: window.sinceDay, provider: "codex", costUsd: 4 }),
+            bucket({ day: window.sinceDay, costUsd: 6 }),
+            bucket({ day: window.untilDay, costUsd: 2 }),
+          ],
+        }),
+      ],
+    });
+    const window = testState.useUsage.mock.lastCall![0] as UsageSummaryInput;
+    const months = enumerateMonths(window.sinceDay, window.untilDay);
+    expect(months).toHaveLength(13);
+    const modal = document.querySelector("[data-app-modal]")!;
+
+    expect(pageText()).toContain("Monthly cost");
+    // Every month keeps a slot, the empty ones too.
+    const table = [...modal.querySelectorAll("table")].find(
+      (candidate) => candidate.caption?.textContent === "Monthly cost by provider",
+    );
+    expect(table?.tBodies[0]?.rows).toHaveLength(13);
+    const bars = [...modal.querySelectorAll<SVGRectElement>("rect[data-usage-bar]")];
+    expect(new Set(bars.map((bar) => bar.dataset.usageBar))).toEqual(
+      new Set([months[0], months[12]]),
+    );
+    // Codex reads first, so it stacks at the bottom of the first month's bar.
+    const firstMonth = (series: string) =>
+      bars.find((bar) => bar.dataset.usageBar === months[0] && bar.dataset.usageSeries === series)!;
+    expect(Number(firstMonth("codex").getAttribute("y"))).toBeGreaterThan(
+      Number(firstMonth("claude").getAttribute("y")),
+    );
+
+    const svg = modal.querySelector('svg[viewBox="0 0 960 260"]')!;
+    await page.elementLocator(svg).hover({ position: { x: 4, y: 100 } });
+    const tooltip = svg.parentElement!.querySelector(":scope > div")?.textContent ?? "";
+    expect(tooltip).toContain(formatMonthLong(months[0]!));
+    expect(tooltip).toContain("Codex$4.00");
+    expect(tooltip).toContain("Claude Code$6.00");
+    expect(tooltip).toContain("Total$10.00");
+
+    const breakdown = modal.querySelector('[aria-label="Usage breakdown"]')!;
+    const monthToggle = [...breakdown.querySelectorAll("button")].find(
+      (button) => button.textContent === "Month",
+    )!;
+    await page.elementLocator(monthToggle).click();
+    const monthRows = [
+      ...modal.querySelectorAll('[aria-label="Usage breakdown by time"] tbody tr'),
+    ].map((row) => row.querySelector("td")?.textContent);
+    expect(monthRows).toEqual([formatMonthLong(months[12]!), formatMonthLong(months[0]!)]);
   });
 
   // Header controls in document order: the wide toolbar, then the narrow one.

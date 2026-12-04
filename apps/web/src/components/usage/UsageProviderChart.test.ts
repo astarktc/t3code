@@ -1,7 +1,7 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, type UsageProviderKind } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildChart, buildPeriodColumns } from "./UsageProviderChart";
+import { buildChart, buildPeriodColumns, buildStackedChart } from "./UsageProviderChart";
 import { seriesFor } from "./usageProviders";
 
 describe("buildPeriodColumns", () => {
@@ -125,5 +125,54 @@ describe("buildChart", () => {
     const { scale } = buildChart(["2026-08-01"], oneCentDay, "cost", "harness", claude, new Set());
 
     expect(scale.ticks).toEqual([0, 0.01]);
+  });
+});
+
+describe("buildStackedChart", () => {
+  const month = (key: string, byProvider: [UsageProviderKind, number][]) => ({
+    month: key,
+    costUsd: byProvider.reduce((sum, [, cost]) => sum + cost, 0),
+    totalTokens: 0,
+    byProvider: new Map(
+      byProvider.map(([provider, costUsd]) => [provider, { costUsd, totalTokens: 0 }]),
+    ),
+    byFamily: new Map(),
+    byEnvironment: new Map(),
+  });
+  const months = ["2025-12", "2026-01", "2026-02"];
+  const byMonth = new Map([
+    [
+      "2025-12",
+      month("2025-12", [
+        ["claude", 6],
+        ["codex", 4],
+      ]),
+    ],
+    ["2026-02", month("2026-02", [["claude", 2]])],
+  ]);
+  const series = seriesFor("harness").filter(({ key }) => key === "codex" || key === "claude");
+
+  it("stacks each month in reading order up to its total, keeping a slot for an empty month", () => {
+    const { scale, slotWidth, segments } = buildStackedChart(
+      months,
+      byMonth,
+      "cost",
+      "harness",
+      series,
+      new Set(),
+    );
+
+    // The tallest bar is 10, not its largest segment's 6.
+    expect(scale.ticks).toEqual([0, 5, 10]);
+    expect(slotWidth).toBe(320);
+    const round = (value: number) => Math.round(value * 10) / 10;
+    expect(
+      segments.map(({ period, key, x, y, height }) => [period, key, x, round(y), round(height)]),
+    ).toEqual([
+      // Codex reads first, so it sits at the bottom; the bar is 60% of its 320-wide slot.
+      ["2025-12", "codex", 64, 159.2, 100.8],
+      ["2025-12", "claude", 64, 8, 151.2],
+      ["2026-02", "claude", 704, 209.6, 50.4],
+    ]);
   });
 });

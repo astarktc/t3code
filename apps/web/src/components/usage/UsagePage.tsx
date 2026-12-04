@@ -26,9 +26,11 @@ import {
 import {
   isCompatibleUsageContractVersion,
   isModelCostUnknown,
+  monthlyTotals,
   type DailyTotals,
   type HourlyTotals,
   type MergedUsage,
+  type MonthlyTotals,
 } from "@t3tools/shared/usageMerge";
 
 import { cn } from "../../lib/utils";
@@ -45,12 +47,17 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
   enumerateHourStarts,
+  enumerateMonths,
   formatCount,
   formatDateTimeShort,
   formatDayShort,
+  formatMonthLong,
+  formatMonthShort,
   formatPercent,
   formatTokens,
   formatUsd,
+  isMonthsWindow,
+  makeMonthsWindow,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
@@ -111,6 +118,8 @@ import {
   type UsageSeriesKey,
 } from "./usageProviders";
 import {
+  MONTHS_WINDOW_DAYS,
+  MONTHS_WINDOW_MONTHS,
   readUsagePagePreferences,
   saveUsagePagePreferences,
   type UsagePagePreferences,
@@ -126,6 +135,13 @@ function isUsageGroupBy(value: string | null | undefined): value is UsageGroupBy
 
 function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
   return WINDOW_OPTIONS.some((option) => option.days === value);
+}
+
+/** The window a period asks for: the past 24 hours by the hour, 13 Mo by calendar month. */
+function usageWindow(days: number) {
+  return days === MONTHS_WINDOW_DAYS
+    ? makeMonthsWindow(MONTHS_WINDOW_MONTHS)
+    : makeWindow(days, undefined, days === 1 ? "hour" : "day");
 }
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
@@ -207,11 +223,7 @@ export function UsagePage() {
   };
   const [windowSelection, setWindowSelection] = useState(() => ({
     days: preferences.windowDays,
-    window: makeWindow(
-      preferences.windowDays,
-      undefined,
-      preferences.windowDays === 1 ? "hour" : "day",
-    ),
+    window: usageWindow(preferences.windowDays),
   }));
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
@@ -225,7 +237,6 @@ export function UsagePage() {
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
   const {
     merged: answeredUsage,
     environments,
@@ -237,6 +248,8 @@ export function UsagePage() {
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
+  // From the window shown, not the one selected: a kept answer keeps its own shape.
+  const shownMonthly = isMonthsWindow(shownWindow, MONTHS_WINDOW_MONTHS);
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
@@ -268,10 +281,7 @@ export function UsagePage() {
   const selectWindow = (days: number) => {
     if (!isUsageWindowDays(days)) return;
     updatePreferences({ windowDays: days });
-    setWindowSelection({
-      days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
-    });
+    setWindowSelection({ days, window: usageWindow(days) });
   };
   const selectGroupBy = (nextGroupBy: UsageGroupBy) => {
     updatePreferences({ groupBy: nextGroupBy });
@@ -346,7 +356,7 @@ export function UsagePage() {
       });
       return;
     }
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = usageWindow(windowDays);
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
@@ -385,6 +395,7 @@ export function UsagePage() {
     shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
       ? []
       : enumerateHourStarts(shownWindow.sinceTime, shownWindow.untilTime);
+  const months = shownMonthly ? enumerateMonths(shownWindow.sinceDay, shownWindow.untilDay) : [];
   const showChatGptSharing =
     !hiddenProviders.has("codex") &&
     [...presentationsWithProviders].some(
@@ -396,7 +407,9 @@ export function UsagePage() {
   const windowLabel =
     shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
       ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
-      : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
+      : shownMonthly
+        ? gt`${{ start: formatMonthShort(shownWindow.sinceDay.slice(0, 7), locale) }} to ${{ end: formatMonthShort(shownWindow.untilDay.slice(0, 7), locale) }}`
+        : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const topbarContent = (
@@ -636,6 +649,7 @@ export function UsagePage() {
                 hour12={hour12}
                 days={days}
                 hours={hours}
+                months={months}
                 environments={environments}
                 showingKept={showingKept}
                 metric={metric === "tokens" ? "tokens" : "cost"}
@@ -686,6 +700,7 @@ function UsageOverview({
   hour12,
   days,
   hours,
+  months,
   environments,
   showingKept,
   metric,
@@ -701,6 +716,8 @@ function UsageOverview({
   readonly hour12: boolean;
   readonly days: readonly string[];
   readonly hours: readonly string[];
+  /** The 13 Mo period's months; empty in every other period. */
+  readonly months: readonly string[];
   /** Every environment the page knows, selected or not, so Env series keep their colors. */
   readonly environments: readonly UsageEnvironment[];
   readonly showingKept: boolean;
@@ -716,6 +733,8 @@ function UsageOverview({
   const m = useMessages();
   const [breakdown, setBreakdown] = useState<"model" | "time">("model");
   const shownHourly = shownWindow.resolution === "hour";
+  const shownMonthly = months.length > 0;
+  const monthly: readonly MonthlyTotals[] = shownMonthly ? monthlyTotals(merged.daily) : [];
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
   // scope.
@@ -775,8 +794,8 @@ function UsageOverview({
     ),
     m,
   );
-  const breakdownPeriods: readonly (DailyTotals | HourlyTotals)[] = (
-    shownHourly ? merged.hourly : merged.daily
+  const breakdownPeriods: readonly (DailyTotals | HourlyTotals | MonthlyTotals)[] = (
+    shownHourly ? merged.hourly : shownMonthly ? monthly : merged.daily
   ).toReversed();
   const breakdownModels =
     breakdown === "model" && metric === "tokens"
@@ -947,9 +966,13 @@ function UsageOverview({
               ? metric === "tokens"
                 ? gt`Hourly processed tokens`
                 : gt`Hourly cost`
-              : metric === "tokens"
-                ? gt`Daily processed tokens`
-                : gt`Daily cost`}
+              : shownMonthly
+                ? metric === "tokens"
+                  ? gt`Monthly processed tokens`
+                  : gt`Monthly cost`
+                : metric === "tokens"
+                  ? gt`Daily processed tokens`
+                  : gt`Daily cost`}
           </h2>
           <UsageProviderChart
             series={activeSeries}
@@ -959,9 +982,11 @@ function UsageOverview({
             daily={merged.daily}
             hours={hours}
             hourly={merged.hourly}
+            months={months}
+            monthly={monthly}
             metric={metric}
             referenceTime={shownWindow.untilTime}
-            resolution={shownHourly ? "hour" : "day"}
+            resolution={shownHourly ? "hour" : shownMonthly ? "month" : "day"}
             timeZone={shownWindow.timeZone}
             hour12={hour12}
           />
@@ -1048,7 +1073,10 @@ function UsageOverview({
             {(
               [
                 { value: "model", label: gt`Model` },
-                { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
+                {
+                  value: "time",
+                  label: shownHourly ? gt`Hour` : shownMonthly ? gt`Month` : gt`Day`,
+                },
               ] as const
             ).map((option) => (
               <Toggle key={option.value} value={option.value}>
@@ -1155,7 +1183,9 @@ function UsageOverview({
               </colgroup>
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                  <th className="py-2 pl-2 font-normal">{shownHourly ? gt`Hour` : gt`Day`}</th>
+                  <th className="py-2 pl-2 font-normal">
+                    {shownHourly ? gt`Hour` : shownMonthly ? gt`Month` : gt`Day`}
+                  </th>
                   {activeSeries.map(({ key, label }) => (
                     <th key={key} className="py-2 pl-4 text-right font-normal">
                       {label}
@@ -1182,7 +1212,13 @@ function UsageOverview({
                 ) : (
                   breakdownPeriods.map((period) => (
                     <tr
-                      key={"hourStart" in period ? period.hourStart : period.day}
+                      key={
+                        "hourStart" in period
+                          ? period.hourStart
+                          : "month" in period
+                            ? period.month
+                            : period.day
+                      }
                       className="border-b border-border/50 transition-colors hover:bg-muted/50"
                     >
                       <td className="py-2 pl-2 text-foreground">
@@ -1194,7 +1230,9 @@ function UsageOverview({
                               hour12,
                               locale,
                             )
-                          : formatDayShort(period.day, locale)}
+                          : "month" in period
+                            ? formatMonthLong(period.month, locale)
+                            : formatDayShort(period.day, locale)}
                       </td>
                       {activeSeries.map(({ key }) => (
                         <td

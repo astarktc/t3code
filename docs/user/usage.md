@@ -3,21 +3,25 @@
 Track token usage, cache hit rates, estimated API-equivalent costs, and pooled subscription quotas across all connected environments.
 
 - **Open Usage**: Click **Usage** in the sidebar, press `mod+u` (web/desktop outside terminals), or pick **Usage** on mobile.
-- **Quick shortcuts** (web/desktop on Usage): `C` (Cost), `T` (Tokens), `L` (Limits), `H` / `M` / `E` (group by harness / model / environment), `mod+Shift+1/2/3/4` (24h / 7d / 30d / 90d), `Esc` (back).
+- **Quick shortcuts** (web/desktop on Usage): `C` (Cost), `T` (Tokens), `L` (Limits), `H` / `M` / `E` (group by harness / model / environment), `mod+Shift+1/2/3/4/5` (24h / 7d / 30d / 90d / 13 months), `Esc` (back).
 
 ## Understand your usage
 
 Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, and Muse Code from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
 
 - **Usage access**: T3 Code reads an agent's local history only for agents you have turned on and allowed. The first time you open Usage, it asks which agents to include; change your answer per agent in **Settings → Providers → Usage access** (web/desktop). Grok Build and OpenCode Go limits, Claude reset credits, and matching Claude limits to your account read the agent's sign-in, so they also wait for this permission.
-- **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
+- **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `400` or `"unlimited"`). The **13 Mo** period needs at least `396` to fill all 13 months; with the default it reads only transcripts written in the last 92 days.
 - **Legacy Grok Build ACP**: Usage history stays visible for instances previously granted usage access.
 - **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
 - **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
 
 ## Group by harness, model or environment
 
-On web and desktop, **Group by** in the Usage header switches the per-row list, the chart and the **Breakdown → Day** or **Hour** table between **Harness** (the agent that ran the work), **Model** (the vendor that made the model) and **Env** (the environment, so the machine, that reported it). Totals, the cost and token mixes and **Breakdown → Model** are the same in every view; grouped by model, rows count API requests instead of sessions. A transcript directory that several environments read counts once, under the environment whose scan is kept. The vendor comes from the model ID: a router-style path such as `openai/` decides first, otherwise a name such as `claude`, `gpt`, `gemini`, `grok`, `kimi`, `glm`, `deepseek`, `qwen` or `mistral`; anything else, and Pi's `Tools/summaries`, shows as **Other / unknown**. A model under **Map to** takes its target's vendor.
+On web and desktop, **Group by** in the Usage header switches the per-row list, the chart and the **Breakdown → Day**, **Hour** or **Month** table between **Harness** (the agent that ran the work), **Model** (the vendor that made the model) and **Env** (the environment, so the machine, that reported it). Totals, the cost and token mixes and **Breakdown → Model** are the same in every view; grouped by model, rows count API requests instead of sessions. A transcript directory that several environments read counts once, under the environment whose scan is kept. The vendor comes from the model ID: a router-style path such as `openai/` decides first, otherwise a name such as `claude`, `gpt`, `gemini`, `grok`, `kimi`, `glm`, `deepseek`, `qwen` or `mistral`; anything else, and Pi's `Tools/summaries`, shows as **Other / unknown**. A model under **Map to** takes its target's vendor.
+
+## 13-month view
+
+The **13 Mo** period (web and desktop) covers the current calendar month and the 12 before it, in your time zone, with the current month to date. The chart draws one bar per month, stacked by the selected grouping and metric; months without usage keep an empty slot. **Breakdown → Month** lists the months with usage.
 
 ## Custom model prices and filtering
 

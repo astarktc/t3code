@@ -10,7 +10,14 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { isModelCostUnknown, mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import {
+  isModelCostUnknown,
+  mergeUsage,
+  monthlyTotals,
+  type DailyTotals,
+  type EnvironmentUsage,
+} from "./usageMerge.ts";
+import type { ModelFamily } from "./usageModelFamily.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
 
@@ -909,5 +916,56 @@ describe("mergeUsage", () => {
         ]),
       );
     }
+  });
+});
+
+describe("monthlyTotals", () => {
+  it("sums days into calendar months for every grouping", () => {
+    const day = (
+      date: string,
+      costUsd: number,
+      totalTokens: number,
+      provider: UsageProviderKind,
+      family: ModelFamily,
+      environmentId: string,
+    ): DailyTotals => ({
+      day: date,
+      costUsd,
+      totalTokens,
+      byProvider: new Map([[provider, { costUsd, totalTokens }]]),
+      byFamily: new Map([[family, { costUsd, totalTokens }]]),
+      byEnvironment: new Map([[environmentId as EnvironmentId, { costUsd, totalTokens }]]),
+    });
+
+    expect(
+      monthlyTotals([
+        day("2025-12-31", 1, 10, "claude", "anthropic", "mac"),
+        day("2026-01-01", 2, 20, "codex", "openai", "work"),
+        day("2026-01-31", 3, 30, "claude", "anthropic", "work"),
+      ]),
+    ).toEqual([
+      {
+        month: "2025-12",
+        costUsd: 1,
+        totalTokens: 10,
+        byProvider: new Map([["claude", { costUsd: 1, totalTokens: 10 }]]),
+        byFamily: new Map([["anthropic", { costUsd: 1, totalTokens: 10 }]]),
+        byEnvironment: new Map([["mac", { costUsd: 1, totalTokens: 10 }]]),
+      },
+      {
+        month: "2026-01",
+        costUsd: 5,
+        totalTokens: 50,
+        byProvider: new Map([
+          ["codex", { costUsd: 2, totalTokens: 20 }],
+          ["claude", { costUsd: 3, totalTokens: 30 }],
+        ]),
+        byFamily: new Map([
+          ["openai", { costUsd: 2, totalTokens: 20 }],
+          ["anthropic", { costUsd: 3, totalTokens: 30 }],
+        ]),
+        byEnvironment: new Map([["work", { costUsd: 5, totalTokens: 50 }]]),
+      },
+    ]);
   });
 });
