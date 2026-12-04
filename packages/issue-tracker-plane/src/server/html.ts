@@ -280,11 +280,14 @@ function taskLists(node: HastRoot | HastElement): void {
     if (child.tagName === "ul" && has("contains-task-list")) {
       child.properties = { dataType: "taskList" };
     } else if (child.tagName === "li" && has("task-list-item")) {
-      const box = child.children.find(
+      // A tight item holds its checkbox; a loose one holds it in its first paragraph.
+      const lead = child.children.find((grand) => grand.type === "element");
+      const holder = lead?.type === "element" && lead.tagName === "p" ? lead : child;
+      const box = holder.children.find(
         (grand) => grand.type === "element" && grand.tagName === "input",
       );
       const checked = box?.type === "element" && box.properties.checked === true;
-      child.children = child.children.filter((grand) => grand !== box);
+      holder.children = holder.children.filter((grand) => grand !== box);
       child.properties = { dataType: "taskItem", dataChecked: checked ? "true" : "false" };
     }
     taskLists(child);

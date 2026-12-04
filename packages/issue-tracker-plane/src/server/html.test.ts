@@ -46,6 +46,10 @@ describe("markdownToHtml", () => {
     expect(markdownToHtml("Hello <b>x</b> **world**\n\n- [x] done\n- [ ] open")).toBe(
       '<p>Hello &#x3C;b>x&#x3C;/b> <strong>world</strong></p>\n<ul data-type="taskList">\n<li data-type="taskItem" data-checked="true"> done</li>\n<li data-type="taskItem" data-checked="false"> open</li>\n</ul>',
     );
+    // A loose checklist puts each checkbox inside the item's paragraph.
+    expect(markdownToHtml("- [x] Done\n\n- [ ] Next")).toBe(
+      '<ul data-type="taskList">\n<li data-type="taskItem" data-checked="true">\n<p> Done</p>\n</li>\n<li data-type="taskItem" data-checked="false">\n<p> Next</p>\n</li>\n</ul>',
+    );
     expect(markdownToHtml("  ")).toBe("");
   });
 });
