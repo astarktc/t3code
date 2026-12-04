@@ -125,7 +125,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       Effect.map(plane.site, (site) => planeIssueUrl(site.origin, site.slug, key));
 
     function toSummary(
-      item: PlaneApi.PlaneWorkItem,
+      item: PlaneApi.PlaneListedWorkItem,
       identifier: string,
       site: PlaneApi.PlaneSite,
       commentCount = 0,
@@ -196,7 +196,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         );
       }
       const project = yield* plane.project(scope);
-      const item = yield* plane.workItem(key, ["id", "project", "name", "sequence_id"]);
+      const item = yield* plane.workItemRef(key);
       return { key, project, item };
     });
 
@@ -292,7 +292,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         if (input.refresh === true && input.cursor === undefined) yield* plane.forgetMetadata;
         const [site, project] = yield* Effect.all([plane.site, plane.project(input.scope)]);
         const viewer = input.involvement === "all" ? null : input.viewer;
-        const keeps = (item: PlaneApi.PlaneWorkItem) => {
+        const keeps = (item: PlaneApi.PlaneListedWorkItem) => {
           const state = expanded(item.state);
           const closed = state !== null && isClosed(state);
           if (input.state === "open" && closed) return false;
@@ -327,7 +327,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           input.assignee !== undefined ||
           (input.labels ?? []).length > 0;
         const orderBy = input.sort === "created" ? "-created_at" : "-updated_at";
-        const items: PlaneApi.PlaneWorkItem[] = [];
+        const items: PlaneApi.PlaneListedWorkItem[] = [];
         let cursor = input.cursor;
         for (let page = 0; page < (filtered ? FILTERED_PAGES : 1); page += 1) {
           const read = yield* plane.listWorkItems({
@@ -379,13 +379,13 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
 
       getIssueLink: Effect.fn("PlaneIssueTracker.getIssueLink")(function* (input) {
         const { key } = yield* requireKey("getIssueLink", input.key);
-        const item = yield* plane.workItem(key, ["id", "name", "sequence_id", "project"]);
+        const item = yield* plane.workItemRef(key);
         return { title: item.name.trim() || key, url: yield* issueUrl(key), displayKey: key };
       }),
 
       getComments: Effect.fn("PlaneIssueTracker.getComments")(function* (input) {
         const { key } = yield* requireKey("getComments", input.key);
-        const item = yield* plane.workItem(key, ["id", "project", "name", "sequence_id"]);
+        const item = yield* plane.workItemRef(key);
         const page = yield* plane.comments({
           projectId: item.project,
           workItemId: item.id,
@@ -421,13 +421,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       update: Effect.fn("PlaneIssueTracker.update")(function* (input) {
         const { key, project, item } = yield* requireProjectItem("update", input);
         if (input.body !== undefined) {
-          const current = yield* plane.workItem(key, [
-            "id",
-            "project",
-            "name",
-            "sequence_id",
-            "description_html",
-          ]);
+          const current = yield* plane.workItemDescription(key);
           if (hasUnwritableContent(current.description_html)) {
             return yield* PlaneApi.fail(
               "update",

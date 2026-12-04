@@ -64,20 +64,52 @@ const Project = Schema.Struct({
 });
 export type PlaneProject = typeof Project.Type;
 
-/** Expanded relations arrive as objects; a field read without expansion is an id. */
-const WorkItem = Schema.Struct({
+/**
+ * A reply Plane is asked to cut down to some fields, with the schema that reads it. The field list is
+ * the schema's own keys, so a read never asks for less than its schema requires.
+ */
+const projection = <F extends Schema.Struct.Fields>(fields: F) => ({
+  schema: Schema.Struct(fields),
+  fields: Object.keys(fields).join(","),
+});
+
+/** What a write needs to address a work item and name it. */
+const WORK_ITEM_REF = {
   id: Schema.String,
   name: Schema.String,
   sequence_id: Schema.Number,
   project: Schema.String,
+};
+const WorkItemRef = projection(WORK_ITEM_REF);
+export type PlaneWorkItemRef = typeof WorkItemRef.schema.Type;
+
+const WorkItemDescription = projection({
+  ...WORK_ITEM_REF,
+  description_html: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type PlaneWorkItemDescription = typeof WorkItemDescription.schema.Type;
+
+/**
+ * Everything a listing shows; the description stays behind, as the largest field by far. Expanded
+ * relations arrive as objects; a field read without expansion is an id.
+ */
+const LISTED_WORK_ITEM = {
+  ...WORK_ITEM_REF,
   state: Schema.optional(Schema.NullOr(Schema.Union([State, Schema.String]))),
   labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.Union([Label, Schema.String])))),
   assignees: Schema.optional(Schema.NullOr(Schema.Array(Schema.Union([User, Schema.String])))),
   created_by: Schema.optional(Schema.NullOr(Schema.Union([User, Schema.String]))),
-  description_html: Schema.optional(Schema.NullOr(Schema.String)),
   created_at: Schema.String,
   updated_at: Schema.String,
   completed_at: Schema.optional(Schema.NullOr(Schema.String)),
+};
+const ListedWorkItem = projection(LISTED_WORK_ITEM);
+export type PlaneListedWorkItem = typeof ListedWorkItem.schema.Type;
+
+/** A whole work item, read without a projection. */
+const WorkItem = Schema.Struct({
+  ...LISTED_WORK_ITEM,
+  description_html: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type PlaneWorkItem = typeof WorkItem.Type;
 
@@ -223,12 +255,15 @@ export class PlaneApi extends Context.Service<
       readonly perPage: number;
       readonly orderBy: "-created_at" | "-updated_at";
       readonly cursor?: string | undefined;
-    }) => Effect.Effect<PlanePage<PlaneWorkItem>, IssueTrackerError>;
+    }) => Effect.Effect<PlanePage<PlaneListedWorkItem>, IssueTrackerError>;
     /** By `QM-438`, with state, labels, assignees and author expanded. */
-    readonly workItem: (
+    readonly workItem: (key: string) => Effect.Effect<PlaneWorkItem, IssueTrackerError>;
+    /** By `QM-438`, only what addresses and names it. */
+    readonly workItemRef: (key: string) => Effect.Effect<PlaneWorkItemRef, IssueTrackerError>;
+    /** By `QM-438`, what addresses it and its description. */
+    readonly workItemDescription: (
       key: string,
-      fields?: ReadonlyArray<string>,
-    ) => Effect.Effect<PlaneWorkItem, IssueTrackerError>;
+    ) => Effect.Effect<PlaneWorkItemDescription, IssueTrackerError>;
     /** Newest first. */
     readonly comments: (input: {
       readonly projectId: string;
@@ -264,20 +299,6 @@ export class PlaneApi extends Context.Service<
 >()("@t3tools/issue-tracker-plane/server/PlaneApi") {}
 
 const ITEM_EXPAND = "state,labels,assignees,created_by";
-/** Everything a listing shows; the description stays behind, as the largest field by far. */
-const LIST_FIELDS = [
-  "id",
-  "name",
-  "sequence_id",
-  "project",
-  "state",
-  "labels",
-  "assignees",
-  "created_by",
-  "created_at",
-  "updated_at",
-  "completed_at",
-].join(",");
 
 export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
@@ -499,23 +520,37 @@ export const make = Effect.gen(function* () {
   });
 
   const listWorkItems: PlaneApi["Service"]["listWorkItems"] = (input) =>
-    send("listWorkItems", Page(WorkItem), {
+    send("listWorkItems", Page(ListedWorkItem.schema), {
       method: "GET",
       path: `projects/${encodeURIComponent(input.projectId)}/work-items/`,
       query: {
         per_page: input.perPage,
         order_by: input.orderBy,
         expand: ITEM_EXPAND,
-        fields: LIST_FIELDS,
+        fields: ListedWorkItem.fields,
         cursor: input.cursor,
       },
     }).pipe(Effect.map(toPage));
 
-  const workItem: PlaneApi["Service"]["workItem"] = (key, fields) =>
+  const workItem: PlaneApi["Service"]["workItem"] = (key) =>
     send("workItem", WorkItem, {
       method: "GET",
       path: `work-items/${encodeURIComponent(key)}/`,
-      query: { expand: ITEM_EXPAND, fields: fields?.join(",") },
+      query: { expand: ITEM_EXPAND },
+    });
+
+  const workItemRef: PlaneApi["Service"]["workItemRef"] = (key) =>
+    send("workItem", WorkItemRef.schema, {
+      method: "GET",
+      path: `work-items/${encodeURIComponent(key)}/`,
+      query: { fields: WorkItemRef.fields },
+    });
+
+  const workItemDescription: PlaneApi["Service"]["workItemDescription"] = (key) =>
+    send("workItem", WorkItemDescription.schema, {
+      method: "GET",
+      path: `work-items/${encodeURIComponent(key)}/`,
+      query: { fields: WorkItemDescription.fields },
     });
 
   const comments: PlaneApi["Service"]["comments"] = (input) =>
@@ -593,6 +628,8 @@ export const make = Effect.gen(function* () {
     forgetMetadata,
     listWorkItems,
     workItem,
+    workItemRef,
+    workItemDescription,
     comments,
     states,
     labels,

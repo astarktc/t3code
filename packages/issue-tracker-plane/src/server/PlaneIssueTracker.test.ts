@@ -79,6 +79,19 @@ interface Seen {
 
 const WS = "/api/v1/workspaces/acme";
 
+/** Plane's serializers answer a `fields` request with those fields alone, on one item or a page. */
+function project(answered: unknown, fields: string | null): unknown {
+  if (fields === null || typeof answered !== "object" || answered === null) return answered;
+  const keep = new Set(fields.split(","));
+  const only = (entry: unknown) =>
+    typeof entry === "object" && entry !== null
+      ? Object.fromEntries(Object.entries(entry).filter(([key]) => keep.has(key)))
+      : entry;
+  return "results" in answered && Array.isArray(answered.results)
+    ? { ...answered, results: answered.results.map(only) }
+    : only(answered);
+}
+
 /** Answers each request by `METHOD /path`, the way the site would. */
 function fakePlane(
   answers: Record<string, (seen: Seen) => unknown>,
@@ -112,7 +125,7 @@ function fakePlane(
               ? Response.json({ error: `No answer for ${seen.path}` }, { status: 404 })
               : answered === undefined
                 ? new Response(null, { status: 204 })
-                : Response.json(answered);
+                : Response.json(project(answered, seen.query.get("fields")));
         return HttpClientResponse.fromWeb(request, response);
       }),
     ),
@@ -325,6 +338,13 @@ describe("PlaneIssueTracker", () => {
           page([PAUSED, DONE, TRIAGE, CANCELLED, STARTED, BACKLOG]),
       });
       const api = yield* tracker;
+      expect(yield* api.getIssueLink({ ...target, key: "QM-438" })).toEqual({
+        title: "Item 438",
+        url: "https://plane.acme.test/acme/browse/QM-438/",
+        displayKey: "QM-438",
+      });
+      const more = yield* api.getComments({ ...target, key: "QM-438", cursor: "50:1:0" });
+      expect(more).toMatchObject({ comments: [{ id: "c1", body: "Hi `x`" }] });
       const detail = yield* api.getIssue({ ...target, key: "qm-438" });
       expect(detail).toMatchObject({
         key: "QM-438",
