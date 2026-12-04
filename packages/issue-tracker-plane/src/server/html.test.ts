@@ -56,8 +56,37 @@ describe("markdownToHtml", () => {
 
 describe("hasUnwritableContent", () => {
   it("names content a markdown rewrite would drop", () => {
-    expect(hasUnwritableContent('<p><image-component src="x"></image-component></p>')).toBe(true);
-    expect(hasUnwritableContent('<table><tr><td colspan="2">x</td></tr></table>')).toBe(true);
-    expect(hasUnwritableContent("<p><strong>plain</strong> text</p>")).toBe(false);
+    for (const html of [
+      '<p><image-component src="x"></image-component></p>',
+      '<p>See <mention-component entity_identifier="u1"></mention-component></p>',
+      '<table><tr><td colspan="2">x</td></tr></table>',
+      "<p><u>Required</u> H<sub>2</sub>O and x<sup>2</sup></p>",
+      "<p><mark>hot</mark></p>",
+      '<p><span data-text-color="red">red</span></p>',
+      '<p style="text-align: center">centred</p>',
+      '<div data-block-type="callout-component"><p>note</p></div>',
+      "<table><tr><td><ul><li><p>a</p></li></ul></td></tr></table>",
+      "<p><code><strong>x</strong></code></p>",
+      "<table><tr><td><p>a<br>b</p></td></tr></table>",
+      "<table><tr><td><p>a</p><p>b</p></td></tr></table>",
+      "<h2>two<br>lines</h2>",
+      '<ul><li><input type="checkbox"> not a task item</li></ul>',
+    ]) {
+      expect(hasUnwritableContent(html), html).toBe(true);
+    }
+    // What Plane's editor writes for content markdown keeps; block ids and classes are styling.
+    const editor = [
+      '<h2 class="editor-heading-block" data-id="h">Plan</h2>',
+      '<p class="editor-paragraph-block" data-id="p"><strong>b</strong> <em>i</em> <s>s</s> ',
+      '<code class="rounded-sm" spellcheck="false">x</code> <a href="https://x.test" rel="noopener">l</a><br>next</p>',
+      '<ul class="list-disc" data-tight="true"><li class="not-prose" data-id="l"><p>a</p></li></ul>',
+      '<ul data-type="taskList"><li data-type="taskItem" data-checked="true">',
+      '<label><input type="checkbox" checked><span></span></label><div><p>done</p></div></li></ul>',
+      '<blockquote><p>q</p></blockquote><pre><code class="language-ts">a</code></pre><hr>',
+      '<table style="min-width: 50px"><colgroup><col style="min-width: 25px"><col></colgroup><tbody>',
+      '<tr><th colspan="1" rowspan="1"><p>a</p></th><th><p>b</p></th></tr>',
+      "<tr><td><p><strong>1</strong></p></td><td><p>2</p></td></tr></tbody></table>",
+    ].join("");
+    expect(hasUnwritableContent(`<div>${editor}</div>`)).toBe(false);
   });
 });

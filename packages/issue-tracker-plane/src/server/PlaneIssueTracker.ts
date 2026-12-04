@@ -426,7 +426,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
             return yield* PlaneApi.fail(
               "update",
               "failed",
-              "This description holds content Markdown cannot keep, such as images, mentions or merged table cells. Edit it in Plane.",
+              "This description holds content Markdown cannot keep, such as images, mentions, underlined or coloured text, or merged table cells. Edit it in Plane.",
             );
           }
         }

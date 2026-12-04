@@ -466,8 +466,8 @@ describe("PlaneIssueTracker", () => {
         [`GET ${WS}/projects/`]: () => page([QM]),
         [`GET ${WS}/work-items/QM-7/`]: () =>
           item(7, {
-            description_html:
-              '<p>See <mention-component entity_identifier="u1"></mention-component></p>',
+            // Markdown has no subscript or superscript; a rewrite would read H2O and x2.
+            description_html: "<p>H<sub>2</sub>O and x<sup>2</sup></p>",
           }),
         [`PATCH ${WS}/projects/p_qm/work-items/i_7/`]: () => {
           patched = true;

@@ -255,20 +255,81 @@ export function htmlToMarkdown(html: string | null | undefined): string {
   return blocks(parseFragment(html).childNodes);
 }
 
-/** Content markdown cannot carry back, so rewriting the description would drop it in Plane. */
+/** Marks the reader writes as markdown that renders back to the same mark. */
+const KEPT_MARKS = new Set(["strong", "b", "em", "i", "s", "del", "strike", "a"]);
+/** Blocks the reader writes as markdown that renders back to the same block. */
+const KEPT_BLOCKS = new Set([
+  "ul",
+  "ol",
+  "blockquote",
+  "hr",
+  "table",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  // Column widths are layout, not content.
+  "colgroup",
+  "col",
+]);
+
+const onlyText = (node: Element) => kids(node).every((child) => !isElement(child));
+const isHeading = (tag: string) => /^h[1-6]$/u.test(tag);
+const ALIGNED = /text-align:\s*(?:center|right|justify|end)/iu;
+
+/**
+ * Where content sits: markdown keeps a heading, and a table cell, to one line of inline text, while
+ * the rest of the flow holds blocks and line breaks.
+ */
+type Place = "flow" | "heading" | "cell";
+
+/**
+ * Content markdown cannot carry back, so rewriting the description would drop it in Plane: anything
+ * the reader does not turn into markdown that renders back the same. Classes and block ids are the
+ * editor's styling and go unremarked.
+ */
 export function hasUnwritableContent(html: string | null | undefined): boolean {
   if (html == null) return false;
-  const visit = (nodes: ReadonlyArray<Node>): boolean =>
-    nodes.some(
-      (node) =>
-        isElement(node) &&
-        // The editor's own nodes (images, mentions) are `*-component` elements.
-        (/^(?:img|iframe|video|audio)$|-component$/u.test(node.tagName) ||
-          ((node.tagName === "td" || node.tagName === "th") &&
-            (Number(attr(node, "colspan") ?? 1) > 1 || Number(attr(node, "rowspan") ?? 1) > 1)) ||
-          visit(kids(node))),
-    );
-  return visit(parseFragment(html).childNodes);
+  const kept = (node: Node, place: Place): boolean => {
+    if (!isElement(node)) return true;
+    const tag = node.tagName;
+    const all = (within: Place = place) => kids(node).every((child) => kept(child, within));
+    if (KEPT_MARKS.has(tag)) return all();
+    if (tag === "br") return place === "flow";
+    // The reader keeps a code span's text alone.
+    if (tag === "code") return onlyText(node);
+    if (tag === "p" || isHeading(tag)) {
+      if (ALIGNED.test(attr(node, "style") ?? "")) return false;
+      if (tag === "p") return all();
+      return place === "flow" && all("heading");
+    }
+    if (place !== "flow") return false;
+    if (KEPT_BLOCKS.has(tag)) return all();
+    // An editor wrapper; one with attributes is a block of its own, such as a callout.
+    if (tag === "div") return node.attrs.length === 0 && all();
+    if (tag === "pre") {
+      return kids(node).every(
+        (child) => !isElement(child) || (child.tagName === "code" && onlyText(child)),
+      );
+    }
+    if (tag === "li") {
+      // The checkbox of a task item is its checked state, which markdown keeps.
+      const task = attr(node, "data-type") === "taskItem";
+      return kids(node).every(
+        (child) =>
+          (task && isElement(child) && (child.tagName === "label" || child.tagName === "input")) ||
+          kept(child, "flow"),
+      );
+    }
+    if (tag === "td" || tag === "th") {
+      const merged =
+        Number(attr(node, "colspan") ?? 1) > 1 || Number(attr(node, "rowspan") ?? 1) > 1;
+      const paragraphs = kids(node).filter((child) => isElement(child) && child.tagName === "p");
+      return !merged && paragraphs.length <= 1 && all("cell");
+    }
+    return false;
+  };
+  return !parseFragment(html).childNodes.every((node) => kept(node, "flow"));
 }
 
 /** Plane's editor reads a checklist from its own markup, not GitHub's checkbox inputs. */
