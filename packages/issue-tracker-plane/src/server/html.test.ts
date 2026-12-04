@@ -37,6 +37,11 @@ describe("htmlToMarkdown", () => {
       ),
     ).toBe("| a | b\\|c |\n| --- | --- |\n| 1 |  |");
     expect(htmlToMarkdown(null)).toBe("");
+    // A task item's nested lists sit under its bullet, not under the checkbox text.
+    const nested =
+      '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Parent</p><ul><li><p>child</p></li></ul></li></ul>';
+    expect(htmlToMarkdown(nested)).toBe("- [x] Parent\n  - child");
+    expect(markdownToHtml(htmlToMarkdown(nested))).toContain("<li>child</li>");
     // Neighbouring lists stay apart: the same marker would join them into one list.
     const lists =
       '<p>After</p><ul><li><p>Reference</p></li></ul><ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Done</p></li></ul><ol><li><p>a</p></li></ol><ol><li><p>b</p></li></ol>';

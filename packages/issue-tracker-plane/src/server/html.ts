@@ -134,9 +134,9 @@ const BLOCKS = new Set([
 const isBlock = (node: Node) => isElement(node) && BLOCKS.has(node.tagName);
 
 /** A list item's content: loose text runs become paragraphs beside the nested blocks. */
-function item(node: Element, lead: string): string {
+function item(node: Element, lead: string, width = lead.length): string {
   const body = blocks(kids(node), "\n");
-  return lead + indent(body, " ".repeat(lead.length)).slice(lead.length);
+  return lead + indent(body, " ".repeat(width)).slice(width);
 }
 
 /** `alternate` takes the other marker, which keeps a list apart from the same kind right before it. */
@@ -156,7 +156,12 @@ function list(node: Element, alternate = false): string {
           (grand) =>
             !(isElement(grand) && (grand.tagName === "label" || grand.tagName === "input")),
         );
-        return item({ ...child, childNodes: [...content] }, `${bullet} [${done ? "x" : " "}] `);
+        // The checkbox is the item's text, so what follows indents under the bullet alone.
+        return item(
+          { ...child, childNodes: [...content] },
+          `${bullet} [${done ? "x" : " "}] `,
+          bullet.length + 1,
+        );
       }
       return item(child, ordered ? `${start + index}${delimiter} ` : `${bullet} `);
     })
