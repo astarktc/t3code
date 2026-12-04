@@ -195,10 +195,13 @@ import {
   workspaceLinkLookupQuery,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { resolvePullRequestPreviewTarget } from "@t3tools/client-runtime/change-request-links";
+import { resolveIssueLinkTarget } from "@t3tools/client-runtime/issue-links";
+import { issueKeyLinker } from "@t3tools/client-runtime/issue-key-links";
 import {
+  linkIssueKeys,
   mayContainStandaloneIssueLink,
-  resolveIssueLinkTarget,
-} from "@t3tools/client-runtime/issue-links";
+  treeMayContainIssueKey,
+} from "../markdown/issueKeyLinks";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   pullRequestLinkPanelTarget,
@@ -995,13 +998,18 @@ function useChatMarkdownState(
     (resolvedStreamingBlocks !== null
       ? getPrefixTextFlags(resolvedStreamingBlocks.finished).mayHaveIssueLink ||
         mayContainStandaloneIssueLink(resolvedStreamingBlocks.tail)
-      : mayContainStandaloneIssueLink(tree ? hastUrls(tree).join("\n") : text));
+      : mayContainStandaloneIssueLink(tree ? hastUrls(tree).join("\n") : text) ||
+        (tree !== undefined && treeMayContainIssueKey(tree)));
   const issueTrackers =
     useEnvironmentQuery(
       hasStandaloneIssueLink && environmentId !== null
         ? issueTrackerEnvironment.connections({ environmentId, input: {} })
         : null,
     ).data ?? undefined;
+  const issueKeys =
+    issueTrackers === undefined
+      ? null
+      : issueKeyLinker({ projects: issueProjects, trackers: issueTrackers });
   const [preferredEditor] = usePreferredEditor(availableEditors);
   const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor, messages);
   const openInPreferredEditor = useOpenInPreferredEditor(environmentId, availableEditors, cwd);
@@ -1452,6 +1460,7 @@ function useChatMarkdownState(
     projects,
     issueProjects,
     issueTrackers,
+    issueKeys,
     linkedThreadPullRequestFor,
     resolveThreadPullRequest,
     resolvedTheme,
@@ -1786,7 +1795,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const pullRequestCopy =
         pullRequestAutolink === "commit"
           ? /\/commit\/([0-9a-f]{7,40})$/iu.exec(href ?? "")?.[1]
-          : pullRequestAutolink === "reference" || pullRequestAutolink === "mention"
+          : pullRequestAutolink === "reference" ||
+              pullRequestAutolink === "mention" ||
+              // A bare work-item key copies as the key, without a favicon, as a reference does.
+              (props as Record<string, unknown>)["data-issue-key-autolink"] !== undefined
             ? plainHastText(node)
             : undefined;
       const isPullRequestAutolink = pullRequestCopy !== undefined;
@@ -2663,10 +2675,14 @@ const MarkdownSource = memo(function MarkdownSource({
     return () => render.release(entry);
   }, [render, entry, cache, text, offset]);
   const islandState = use(ChatMarkdownRendererContext);
+  const tree =
+    islandState?.issueKeys && !markdown.extensions.inert
+      ? linkIssueKeys(entry.tree, islandState.issueKeys)
+      : entry.tree;
   return (
     <ChatMarkdownTextContext value={text}>
       {islandState
-        ? renderHastWithIslands(entry.tree, markdownIslandOptions(islandState))
+        ? renderHastWithIslands(tree, markdownIslandOptions(islandState))
         : render.element(entry)}
     </ChatMarkdownTextContext>
   );
@@ -2770,7 +2786,10 @@ function ChatMarkdown({
   const sources = tree ? (
     <ChatMarkdownTextContext value={text}>
       <ChatMarkdownLinkRevisionContext value={linkRevision}>
-        {renderHastWithIslands(tree, markdownIslandOptions(componentState))}
+        {renderHastWithIslands(
+          componentState.issueKeys ? linkIssueKeys(tree, componentState.issueKeys) : tree,
+          markdownIslandOptions(componentState),
+        )}
       </ChatMarkdownLinkRevisionContext>
     </ChatMarkdownTextContext>
   ) : streamingBlocks === null ? (
