@@ -15,6 +15,7 @@ const daily = Array.from({ length: 90 }, (_, index) => ({
   costUsd: index + 1,
   totalTokens: 0,
   byProvider: new Map([["codex" as const, { costUsd: index + 1, totalTokens: 0 }]]),
+  byEnvironment: new Map(),
   byFamily: new Map([["openai" as const, { costUsd: index + 1, totalTokens: 0 }]]),
 }));
 

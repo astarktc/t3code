@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildChart, buildPeriodColumns } from "./UsageProviderChart";
@@ -18,6 +19,10 @@ describe("buildPeriodColumns", () => {
           ["pi" as const, { costUsd: 5, totalTokens: 50 }],
           ["muse" as const, { costUsd: 7, totalTokens: 70 }],
         ]),
+        byEnvironment: new Map([
+          [EnvironmentId.make("work"), { costUsd: 17, totalTokens: 170 }],
+          [EnvironmentId.make("mbp"), { costUsd: 25, totalTokens: 250 }],
+        ]),
         byFamily: new Map([
           ["anthropic" as const, { costUsd: 25, totalTokens: 250 }],
           ["openai" as const, { costUsd: 10, totalTokens: 100 }],
@@ -32,6 +37,7 @@ describe("buildPeriodColumns", () => {
         costUsd: 5,
         totalTokens: 50,
         byProvider: new Map([["claude" as const, { costUsd: 5, totalTokens: 50 }]]),
+        byEnvironment: new Map([[EnvironmentId.make("mbp"), { costUsd: 5, totalTokens: 50 }]]),
         byFamily: new Map([["anthropic" as const, { costUsd: 5, totalTokens: 50 }]]),
       },
     ],
@@ -62,6 +68,20 @@ describe("buildPeriodColumns", () => {
       { key: "meta", value: 7 },
     ]);
   });
+
+  it("plots environments from the same days when grouped by env", () => {
+    const environments = seriesFor("environment", [
+      { environmentId: EnvironmentId.make("work"), label: "Work Mac" },
+      { environmentId: EnvironmentId.make("mbp"), label: "MacBook" },
+    ]);
+    const columns = buildPeriodColumns(days, byDay, "cost", "environment", environments);
+
+    expect(columns.map((column) => column.total)).toEqual([42, 0, 5]);
+    expect(columns[0]?.bands).toEqual([
+      { key: "mbp", value: 25 },
+      { key: "work", value: 17 },
+    ]);
+  });
 });
 
 describe("buildChart", () => {
@@ -73,6 +93,7 @@ describe("buildChart", () => {
         costUsd: 2,
         totalTokens: 2,
         byProvider: new Map([["claude" as const, { costUsd: 2, totalTokens: 2 }]]),
+        byEnvironment: new Map(),
         byFamily: new Map([["anthropic" as const, { costUsd: 2, totalTokens: 2 }]]),
       },
     ],
@@ -96,6 +117,7 @@ describe("buildChart", () => {
           costUsd: 0.01,
           totalTokens: 10,
           byProvider: new Map([["claude" as const, { costUsd: 0.01, totalTokens: 10 }]]),
+          byEnvironment: new Map(),
           byFamily: new Map([["anthropic" as const, { costUsd: 0.01, totalTokens: 10 }]]),
         },
       ],

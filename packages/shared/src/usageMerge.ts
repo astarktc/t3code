@@ -40,6 +40,21 @@ export interface FamilyTotals {
   readonly tokenShare: number;
 }
 
+/**
+ * One environment's (machine's) share. A source read by several environments counts once,
+ * under the environment whose scan is kept.
+ */
+export interface EnvironmentTotals {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly sessions: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
 export interface ModelTotals {
   readonly model: string;
   readonly provider: UsageProviderKind;
@@ -64,6 +79,7 @@ export interface DailyTotals {
   readonly totalTokens: number;
   readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
   readonly byFamily: ReadonlyMap<ModelFamily, { costUsd: number; totalTokens: number }>;
+  readonly byEnvironment: ReadonlyMap<EnvironmentId, { costUsd: number; totalTokens: number }>;
 }
 
 export interface HourlyTotals {
@@ -73,6 +89,7 @@ export interface HourlyTotals {
   readonly totalTokens: number;
   readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
   readonly byFamily: ReadonlyMap<ModelFamily, { costUsd: number; totalTokens: number }>;
+  readonly byEnvironment: ReadonlyMap<EnvironmentId, { costUsd: number; totalTokens: number }>;
 }
 
 export interface CostQuality {
@@ -116,6 +133,8 @@ export interface MergedUsage {
   readonly providers: readonly ProviderTotals[];
   /** The same usage by model family, for the Group by: Model view. */
   readonly families: readonly FamilyTotals[];
+  /** The same usage by environment, for the Group by: Env view. */
+  readonly environments: readonly EnvironmentTotals[];
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
@@ -182,6 +201,8 @@ function claimSources(
 ): {
   readonly ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>;
   readonly supplementalBucketsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlySet<UsageBucket>>;
+  /** The environment owning each supplemental cell's source, so Group by: Env keeps one source on one machine. */
+  readonly supplementalOwnerByBucket: ReadonlyMap<UsageBucket, EnvironmentUsage>;
   readonly sessionsByFingerprint: ReadonlyMap<string, number>;
   readonly duplicates: readonly string[];
 } {
@@ -191,6 +212,7 @@ function claimSources(
   >();
   const seenBucketKeysByFingerprint = new Map<string, Set<string>>();
   const supplementalBucketsByEnvironment = new Map<EnvironmentId, Set<UsageBucket>>();
+  const supplementalOwnerByBucket = new Map<UsageBucket, EnvironmentUsage>();
   const sessionsByFingerprint = new Map<string, number>();
   const duplicates: string[] = [];
 
@@ -243,6 +265,7 @@ function claimSources(
         if (seen.has(cell)) continue;
         seen.add(cell);
         supplemental.add(bucket);
+        supplementalOwnerByBucket.set(bucket, owner.environment);
         added = true;
       }
       if (!added) continue;
@@ -257,6 +280,7 @@ function claimSources(
   return {
     ownerScanByFingerprint,
     supplementalBucketsByEnvironment,
+    supplementalOwnerByBucket,
     sessionsByFingerprint,
     duplicates,
   };
@@ -342,6 +366,7 @@ const EMPTY_MERGED: MergedUsage = {
   sessions: 0,
   providers: [],
   families: [],
+  environments: [],
   models: [],
   daily: [],
   hourly: [],
@@ -391,6 +416,7 @@ export function mergeUsage(
   const {
     ownerScanByFingerprint,
     supplementalBucketsByEnvironment,
+    supplementalOwnerByBucket,
     sessionsByFingerprint,
     duplicates,
   } = claimSources(current, sourceKey);
@@ -417,6 +443,18 @@ export function mergeUsage(
     ModelFamily,
     { costUsd: number; totalTokens: number; records: number }
   >();
+  const environmentAccumulator = new Map<
+    EnvironmentId,
+    { label: string; costUsd: number; totalTokens: number; records: number; sessions: number }
+  >();
+  const environmentTotalsFor = (environment: EnvironmentUsage) => {
+    let totals = environmentAccumulator.get(environment.environmentId);
+    if (totals === undefined) {
+      totals = { label: environment.label, costUsd: 0, totalTokens: 0, records: 0, sessions: 0 };
+      environmentAccumulator.set(environment.environmentId, totals);
+    }
+    return totals;
+  };
   const familyByModel = new Map<string, ModelFamily>();
   const familyOf = (model: string): ModelFamily => {
     let family = familyByModel.get(model);
@@ -445,6 +483,7 @@ export function mergeUsage(
       totalTokens: number;
       byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
       byFamily: Map<ModelFamily, { costUsd: number; totalTokens: number }>;
+      byEnvironment: Map<EnvironmentId, { costUsd: number; totalTokens: number }>;
     }
   >();
   const hourlyAccumulator = new Map<
@@ -456,6 +495,7 @@ export function mergeUsage(
       totalTokens: number;
       byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
       byFamily: Map<ModelFamily, { costUsd: number; totalTokens: number }>;
+      byEnvironment: Map<EnvironmentId, { costUsd: number; totalTokens: number }>;
     }
   >();
   const contributingEnvironments: EnvironmentId[] = [];
@@ -469,9 +509,11 @@ export function mergeUsage(
       sourceKey,
     );
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
+    const environmentTotals = environmentTotalsFor(environment);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
       sessions += providerSessions;
+      environmentTotals.sessions += providerSessions;
       if (providerSessions === 0) continue;
       const provider = providerAccumulator.get(providerKind) ?? {
         costUsd: 0,
@@ -524,6 +566,14 @@ export function mergeUsage(
       family.records += bucket.records;
       familyAccumulator.set(familyKey, family);
 
+      // A later partial scan's extra cells belong to the machine that owns the source.
+      const bucketEnvironment = supplementalOwnerByBucket.get(bucket) ?? environment;
+      const environmentKey = bucketEnvironment.environmentId;
+      const bucketEnvironmentTotals = environmentTotalsFor(bucketEnvironment);
+      bucketEnvironmentTotals.costUsd += bucket.costUsd;
+      bucketEnvironmentTotals.totalTokens += tokens;
+      bucketEnvironmentTotals.records += bucket.records;
+
       const modelKey = `${bucket.provider} ${bucket.model}`;
       const model = modelAccumulator.get(modelKey) ?? {
         provider: bucket.provider,
@@ -563,6 +613,7 @@ export function mergeUsage(
         totalTokens: 0,
         byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
         byFamily: new Map<ModelFamily, { costUsd: number; totalTokens: number }>(),
+        byEnvironment: new Map<EnvironmentId, { costUsd: number; totalTokens: number }>(),
       };
       day.costUsd += bucket.costUsd;
       day.totalTokens += tokens;
@@ -571,6 +622,7 @@ export function mergeUsage(
       dayProvider.totalTokens += tokens;
       day.byProvider.set(bucket.provider, dayProvider);
       addPeriodTotals(day.byFamily, familyKey, bucket.costUsd, tokens);
+      addPeriodTotals(day.byEnvironment, environmentKey, bucket.costUsd, tokens);
       dailyAccumulator.set(bucket.day, day);
 
       if (bucket.hourStart !== undefined) {
@@ -581,6 +633,7 @@ export function mergeUsage(
           totalTokens: 0,
           byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>(),
           byFamily: new Map<ModelFamily, { costUsd: number; totalTokens: number }>(),
+          byEnvironment: new Map<EnvironmentId, { costUsd: number; totalTokens: number }>(),
         };
         hour.costUsd += bucket.costUsd;
         hour.totalTokens += tokens;
@@ -592,8 +645,19 @@ export function mergeUsage(
         hourProvider.totalTokens += tokens;
         hour.byProvider.set(bucket.provider, hourProvider);
         addPeriodTotals(hour.byFamily, familyKey, bucket.costUsd, tokens);
+        addPeriodTotals(hour.byEnvironment, environmentKey, bucket.costUsd, tokens);
         hourlyAccumulator.set(bucket.hourStart, hour);
       }
+    }
+  }
+  for (const [environmentId, totals] of environmentAccumulator) {
+    if (
+      totals.records === 0 &&
+      totals.costUsd === 0 &&
+      totals.totalTokens === 0 &&
+      totals.sessions === 0
+    ) {
+      environmentAccumulator.delete(environmentId);
     }
   }
 
@@ -622,6 +686,19 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
 
+  const environmentTotals: EnvironmentTotals[] = [...environmentAccumulator.entries()]
+    .map(([environmentId, totals]) => ({
+      environmentId,
+      label: totals.label,
+      costUsd: totals.costUsd,
+      totalTokens: totals.totalTokens,
+      records: totals.records,
+      sessions: totals.sessions,
+      costShare: costUsd === 0 ? 0 : totals.costUsd / costUsd,
+      tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd);
+
   const models: ModelTotals[] = [...modelAccumulator.entries()]
     .map(([key, totals]) => ({
       model: key.slice(key.indexOf(" ") + 1),
@@ -644,6 +721,7 @@ export function mergeUsage(
       totalTokens: totals.totalTokens,
       byProvider: totals.byProvider,
       byFamily: totals.byFamily,
+      byEnvironment: totals.byEnvironment,
     }))
     .sort((a, b) => a.day.localeCompare(b.day));
 
@@ -663,6 +741,7 @@ export function mergeUsage(
     sessions,
     providers,
     families,
+    environments: environmentTotals,
     models,
     daily,
     hourly,

@@ -178,6 +178,7 @@ function UsageScreen(props: {
         totalTokens: hour.totalTokens,
         byProvider: hour.byProvider,
         byFamily: hour.byFamily,
+        byEnvironment: hour.byEnvironment,
       }))
     : merged.daily;
 

@@ -4,6 +4,7 @@ import {
   USAGE_CONTRACT_VERSION,
   type UsageBucket,
   type UsageSummary,
+  type UsageSummaryInput,
 } from "@t3tools/contracts";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -12,7 +13,7 @@ import { render } from "../../../test/render";
 
 const testState = vi.hoisted(() => ({
   useUsage: vi.fn(),
-  groupBy: "harness" as "harness" | "family",
+  groupBy: "harness" as UsageGroupBy,
   metric: "cost" as "cost" | "limits",
 }));
 
@@ -112,27 +113,41 @@ const summary: UsageSummary = {
   pricing: { status: "fresh", source: "test", fetchedAt: null, knownModels: 1 },
   scanDurationMs: 1,
 };
-const environments = [
-  {
-    environmentId: EnvironmentId.make("test-environment"),
-    label: "Test environment",
+function environment(id: string, label: string, environmentSummary: UsageSummary) {
+  return {
+    environmentId: EnvironmentId.make(id),
+    label,
     isPending: false,
     canReadDiagnostics: true,
     accessRequests: [],
     isConnected: true,
     error: null,
-    summary,
-  },
-];
+    summary: environmentSummary,
+  };
+}
+const testEnvironment = () => [environment("test-environment", "Test environment", summary)];
 
 describe("UsagePage grouping", () => {
-  async function renderPage(groupBy: UsageGroupBy, metric: "cost" | "limits" = "cost") {
+  async function renderPage(
+    groupBy: UsageGroupBy,
+    metric: "cost" | "limits" = "cost",
+    {
+      environmentsFor = testEnvironment,
+    }: {
+      readonly environmentsFor?: (window: UsageSummaryInput) => ReturnType<typeof testEnvironment>;
+    } = {},
+  ) {
     testState.groupBy = groupBy;
     testState.metric = metric;
     testState.useUsage.mockReset();
-    testState.useUsage.mockImplementation((window) => {
+    testState.useUsage.mockImplementation((window: UsageSummaryInput) => {
+      const environments = environmentsFor(window);
       const merged = mergeUsage(
-        environments.map(({ environmentId, label }) => ({ environmentId, label, summary })),
+        environments.map(({ environmentId, label, summary: environmentSummary }) => ({
+          environmentId,
+          label,
+          summary: environmentSummary,
+        })),
         USAGE_CONTRACT_VERSION,
       );
       return {
@@ -179,6 +194,37 @@ describe("UsagePage grouping", () => {
     expect(text).toContain("Other / unknown");
     expect(text).toContain("3 requests");
     expect(text).not.toContain("3 sessions");
+  });
+
+  it("re-keys rows by environment with each machine's sessions", async () => {
+    const workMac: UsageSummary = {
+      ...summary,
+      buckets: [bucket({ provider: "pi", costUsd: 5 })],
+      sources: [
+        {
+          ...summary.sources[0]!,
+          fingerprint: {
+            hostId: "work-mac",
+            provider: "pi",
+            resolvedHomePath: "/home/pi",
+            volumeId: "2:1",
+          },
+          distinctSessions: 2,
+        },
+      ],
+    };
+    await using _screen = await renderPage("environment", "cost", {
+      environmentsFor: () => [...testEnvironment(), environment("work-mac", "Work Mac", workMac)],
+    });
+
+    const groupOptions = document.querySelector(
+      '[data-app-modal] [aria-label="Group usage by"]',
+    )?.textContent;
+    expect(groupOptions).toBe("HarnessModelEnv");
+    const text = pageText();
+    expect(text).toContain("Test environment6 sessions$30.00");
+    expect(text).toContain("Work Mac2 sessions$5.00");
+    expect(text).not.toContain("Claude Code");
   });
 
   // Header controls in document order: the wide toolbar, then the narrow one.

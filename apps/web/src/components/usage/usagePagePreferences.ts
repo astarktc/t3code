@@ -9,7 +9,7 @@ const UsagePagePreferencesSchema = Schema.Struct({
   windowDays: Schema.Literals([1, 7, 30, 90]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
   /** Absent in preferences saved before grouping existed; reads as harness. */
-  groupBy: Schema.optionalKey(Schema.Literals(["harness", "family"])),
+  groupBy: Schema.optionalKey(Schema.Literals(["harness", "family", "environment"])),
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;
 

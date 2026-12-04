@@ -315,6 +315,20 @@ describe("mergeUsage", () => {
         ordered.map(({ environmentId }) => environmentId),
       );
       expect(merged.duplicateSources).toEqual(["new: /home/theo/.claude"]);
+      // One source is one machine in Group by: Env, the partial scan's extra day included.
+      expect(
+        merged.environments.map(({ environmentId, costUsd, sessions }) => [
+          environmentId,
+          costUsd,
+          sessions,
+        ]),
+      ).toEqual([["old", 13, 2]]);
+      expect(
+        merged.daily.map(({ day, byEnvironment }) => [day, [...byEnvironment.keys()]]),
+      ).toEqual([
+        ["2026-08-07", ["old"]],
+        ["2026-08-08", ["old"]],
+      ]);
     }
 
     const filtered = environment("new", {
@@ -824,6 +838,74 @@ describe("mergeUsage", () => {
           ["openai", { costUsd: 6, totalTokens: tokens }],
           ["meta", { costUsd: 3, totalTokens: tokens }],
           ["unknown", { costUsd: 1, totalTokens: tokens }],
+        ]),
+      );
+    }
+  });
+
+  it("totals usage per environment, a shared directory under the environment that keeps it", () => {
+    const hourStart = "2026-08-07T09:00:00.000Z";
+    const sharedCodex = { provider: "codex" as const, hostId: "nas", homePath: "/shared/.codex" };
+    const merged = mergeUsage(
+      [
+        {
+          environmentId: "mac" as EnvironmentId,
+          label: "MacBook",
+          summary: summary(
+            [
+              bucket({ hourStart, costUsd: 10 }),
+              bucket({ hourStart, provider: "codex", model: "gpt-6-1-sol", costUsd: 6 }),
+            ],
+            [{ provider: "claude", hostId: "mac", homePath: "/mac/.claude" }, sharedCodex],
+          ),
+        },
+        {
+          environmentId: "work" as EnvironmentId,
+          label: "Work Mac",
+          // The newer scan keeps the shared Codex directory.
+          summary: {
+            ...summary(
+              [
+                bucket({ hourStart, provider: "pi", model: "claude-opus-5", costUsd: 2 }),
+                bucket({ hourStart, provider: "codex", model: "gpt-6-1-sol", costUsd: 6 }),
+              ],
+              [{ provider: "pi", hostId: "work", homePath: "/work/.pi/agent" }, sharedCodex],
+            ),
+            readAt: "2026-08-07T01:00:00.000Z",
+          },
+        },
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    const tokens = 1160;
+    expect(merged.environments).toEqual([
+      {
+        environmentId: "mac",
+        label: "MacBook",
+        costUsd: 10,
+        totalTokens: tokens,
+        records: 5,
+        sessions: 1,
+        costShare: 10 / 18,
+        tokenShare: 1 / 3,
+      },
+      {
+        environmentId: "work",
+        label: "Work Mac",
+        costUsd: 8,
+        totalTokens: 2 * tokens,
+        records: 10,
+        sessions: 2,
+        costShare: 8 / 18,
+        tokenShare: 2 / 3,
+      },
+    ]);
+    for (const period of [merged.daily[0], merged.hourly[0]]) {
+      expect(period?.byEnvironment).toEqual(
+        new Map([
+          ["mac", { costUsd: 10, totalTokens: tokens }],
+          ["work", { costUsd: 8, totalTokens: 2 * tokens }],
         ]),
       );
     }

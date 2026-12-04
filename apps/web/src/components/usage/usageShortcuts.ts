@@ -7,6 +7,7 @@ import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybinding
 export const GROUP_BY_OPTIONS = [
   { value: "harness", label: msg("Harness"), command: "usage.group.harness" },
   { value: "family", label: msg("Model"), command: "usage.group.family" },
+  { value: "environment", label: msg("Env"), command: "usage.group.environment" },
 ] as const satisfies readonly {
   value: UsageGroupBy;
   label: string;
