@@ -1,14 +1,15 @@
 /**
- * Plane (self-hosted or plane.so) as an issue tracker. A scope is a project identifier (`QM`) and
- * an issue key its work item's (`QM-438`). A state is closed when its group is completed or
- * cancelled. Plane's list API filters nothing, so listings filter the pages they read; it also has
- * no free-text search, mention lookup, permissions read or history the port can use.
+ * Plane (self-hosted or plane.so) as an issue tracker: a scope is a project identifier (`QM`), a
+ * key a work item's (`QM-438`), and a state closed when its group is completed or cancelled.
+ * Plane's list API filters nothing, so listings filter the pages they read; free text goes to
+ * Plane's search, which answers ids alone. Plane has no mention lookup or permissions read.
  */
 import * as Effect from "effect/Effect";
 import type {
   IssueActor,
   IssueCapabilities,
   IssueComment,
+  IssueEvent,
   IssueState,
   IssueViewerPermissions,
   StandaloneIssueTrackerDescriptor,
@@ -44,7 +45,7 @@ const DESCRIPTOR: StandaloneIssueTrackerDescriptor = {
   },
 };
 
-/** No reactions, templates, history or search: Plane's public API serves none the port can use. */
+/** No reactions or templates: Plane's public API serves neither. */
 const CAPABILITIES: IssueCapabilities = {
   create: true,
   edit: true,
@@ -54,8 +55,8 @@ const CAPABILITIES: IssueCapabilities = {
   reactions: false,
   templates: false,
   linkedPullRequests: false,
-  events: false,
-  search: false,
+  events: true,
+  search: true,
 };
 
 /** Plane reports no per-item permissions; a refusal comes back from Plane with its reason. */
@@ -68,6 +69,15 @@ const EVERYTHING: IssueViewerPermissions = {
 };
 
 const COMMENTS_PAGE = 50;
+/** The newest changes a work item shows beside its comments. */
+const ACTIVITIES_PAGE = 100;
+/** Renames read one by one for their new title, newest first; older ones show without it. */
+const RENAMES_TITLED = 3;
+/**
+ * Search hits read at once. A full answer may have left some out, so the listing then applies
+ * Plane's own match to the pages it reads.
+ */
+const SEARCH_HITS = 100;
 /** Pages a filtered listing reads before handing back what it found and where to carry on. */
 const FILTERED_PAGES = 3;
 const PAGE = 100;
@@ -107,6 +117,108 @@ function toState(state: PlaneApi.PlaneState): IssueState {
 }
 
 const UNKNOWN_STATE: IssueState = { category: "open", name: "Unknown" };
+
+/** Triage states belong to Plane's intake, not the workflow a work item moves along. */
+const workflow = (states: ReadonlyArray<PlaneApi.PlaneState>) =>
+  states
+    .filter((state) => state.is_triage !== true)
+    .toSorted((a, b) => {
+      const group = GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group);
+      return group !== 0 ? group : (a.sequence ?? 0) - (b.sequence ?? 0);
+    });
+
+const text = (value: string | null | undefined) => value?.trim() || null;
+
+/** What a logged change's ids name: states, labels and people by id, renames by activity id. */
+interface Subjects {
+  readonly states: ReadonlyArray<PlaneApi.PlaneState>;
+  readonly labels: ReadonlyMap<string, string>;
+  readonly people: ReadonlyMap<string, string>;
+  readonly titles: ReadonlyMap<string, string | null>;
+}
+
+/**
+ * Plane's activity log, newest first, as events oldest first, by state groups and ids: Plane sets
+ * only the new id of an added label or assignee, only the old id of a removed one. A subject not
+ * named leaves its event without detail. Changes the port has no kind for (description, priority,
+ * dates, relations) are left out.
+ */
+function toEvents(
+  activities: ReadonlyArray<PlaneApi.PlaneActivity>,
+  subjects: Subjects,
+): IssueEvent[] {
+  const closed = new Map(subjects.states.map((state) => [state.id, isClosed(state)]));
+  const stateNames = new Map(subjects.states.map((state) => [state.id, state.name]));
+  const named = (names: ReadonlyMap<string, string>, id: string) => text(names.get(id));
+  return activities.toReversed().flatMap((activity): IssueEvent[] => {
+    const event = (kind: IssueEvent["kind"], detail: string | null): IssueEvent[] => [
+      {
+        id: activity.id,
+        kind,
+        actor: actorOf(activity.actor),
+        createdAt: activity.created_at,
+        detail,
+      },
+    ];
+    const added = activity.new_identifier ?? null;
+    const removed = activity.old_identifier ?? null;
+    switch (activity.field) {
+      case "state": {
+        if (added === null || added === removed) return [];
+        const to = text(stateNames.get(added));
+        const was = removed === null ? false : closed.get(removed);
+        const is = closed.get(added);
+        if (was === undefined || is === undefined) return event("state-changed", to);
+        return event(is && !was ? "closed" : was && !is ? "reopened" : "state-changed", to);
+      }
+      case "labels":
+        return added !== null
+          ? event("labeled", named(subjects.labels, added))
+          : removed !== null
+            ? event("unlabeled", named(subjects.labels, removed))
+            : [];
+      case "assignees":
+        return added !== null
+          ? event("assigned", named(subjects.people, added))
+          : removed !== null
+            ? event("unassigned", named(subjects.people, removed))
+            : [];
+      // Plane logs a rename only when the title changed.
+      case "name":
+        return event("renamed", text(subjects.titles.get(activity.id)));
+      default:
+        return [];
+    }
+  });
+}
+
+/** A whole number in a search, as Plane's `\b\d+\b` finds it: no letter, digit or `_` beside it. */
+const WHOLE_NUMBER = /(?<![\p{L}\p{N}_])[0-9]+(?![\p{L}\p{N}_])/gu;
+
+/**
+ * Plane's work-item search (CE `IssueSearchEndpoint`): the title or the project identifier holds
+ * the text, case aside, or the work item's number is a whole number in it.
+ */
+function planeSearchMatches(query: string, identifier: string, item: PlaneApi.PlaneListedWorkItem) {
+  const wanted = query.toUpperCase();
+  return (
+    item.name.toUpperCase().includes(wanted) ||
+    identifier.toUpperCase().includes(wanted) ||
+    Array.from(query.matchAll(WHOLE_NUMBER), (match) => Number(match[0])).includes(item.sequence_id)
+  );
+}
+
+/**
+ * A search listing's cursor: Plane's, then how many hits the pages before it held, so a later
+ * slice knows when every hit is listed.
+ */
+const SEARCH_CURSOR = /^(.*)~(\d+)$/su;
+function readCursor(cursor: string | undefined) {
+  const match = cursor === undefined ? null : SEARCH_CURSOR.exec(cursor);
+  return match === null
+    ? { plane: cursor, listed: 0 }
+    : { plane: match[1]!, listed: Number(match[2]) };
+}
 
 const sameText = (a: string | null | undefined, b: string) =>
   a != null && a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -200,16 +312,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       return { key, project, item };
     });
 
-    const stateIds = Effect.fn("PlaneIssueTracker.stateIds")(function* (projectId: string) {
-      const states = yield* plane.states(projectId);
-      // Triage states belong to Plane's intake, not the workflow a work item moves along.
-      return states
-        .filter((state) => state.is_triage !== true)
-        .toSorted((a, b) => {
-          const group = GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group);
-          return group !== 0 ? group : (a.sequence ?? 0) - (b.sequence ?? 0);
-        });
-    });
+    const stateIds = (projectId: string) => Effect.map(plane.states(projectId), workflow);
 
     const labelIds = Effect.fn("PlaneIssueTracker.labelIds")(function* (
       operation: string,
@@ -252,6 +355,50 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       });
     });
 
+    /**
+     * The names behind a work item's logged changes: labels and members from the metadata kept
+     * for them, read only when a change names one, and the newest renames' titles one by one.
+     * A read that fails leaves its events without their detail.
+     */
+    const eventSubjects = Effect.fn("PlaneIssueTracker.eventSubjects")(function* (
+      projectId: string,
+      workItemId: string,
+      activities: ReadonlyArray<PlaneApi.PlaneActivity>,
+    ) {
+      const logs = (field: string) => activities.some((activity) => activity.field === field);
+      const renames = activities
+        .filter((activity) => activity.field === "name")
+        .slice(0, RENAMES_TITLED);
+      const [labels, members, titles] = yield* Effect.all(
+        [
+          logs("labels")
+            ? plane.labels(projectId).pipe(
+                Effect.map((read) => read.labels),
+                Effect.orElseSucceed(() => []),
+              )
+            : Effect.succeed([]),
+          logs("assignees")
+            ? plane.members.pipe(Effect.orElseSucceed(() => []))
+            : Effect.succeed([]),
+          Effect.forEach(
+            renames,
+            (activity) =>
+              plane.activityValue({ projectId, workItemId, activityId: activity.id }).pipe(
+                Effect.orElseSucceed(() => null),
+                Effect.map((title) => [activity.id, title] as const),
+              ),
+            { concurrency: RENAMES_TITLED },
+          ),
+        ],
+        { concurrency: 3 },
+      );
+      return {
+        labels: new Map(labels.map((label) => [label.id, label.name])),
+        people: new Map(members.map((member) => [member.id, toActor(member).login])),
+        titles: new Map(titles),
+      };
+    });
+
     const api: StandaloneIssueTrackerApi = {
       kind: PlaneApi.KIND,
       capabilities: CAPABILITIES,
@@ -291,6 +438,24 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         }
         if (input.refresh === true && input.cursor === undefined) yield* plane.forgetMetadata;
         const [site, project] = yield* Effect.all([plane.site, plane.project(input.scope)]);
+        const query = input.query?.trim() ?? "";
+        const hits =
+          query.length === 0
+            ? null
+            : new Set(
+                yield* plane.searchWorkItems({
+                  projectId: project.id,
+                  query,
+                  limit: SEARCH_HITS,
+                }),
+              );
+        if (hits !== null && hits.size === 0) return { items: [], nextCursor: null };
+        // Plane's search answers in no order, so the listing's pages give the requested one.
+        const complete = hits !== null && hits.size < SEARCH_HITS;
+        const found = (item: PlaneApi.PlaneListedWorkItem) =>
+          hits === null ||
+          hits.has(item.id) ||
+          (!complete && planeSearchMatches(query, project.identifier, item));
         const viewer = input.involvement === "all" ? null : input.viewer;
         const keeps = (item: PlaneApi.PlaneListedWorkItem) => {
           const state = expanded(item.state);
@@ -322,13 +487,17 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           return (input.labels ?? []).every((label) => names.includes(label.trim().toLowerCase()));
         };
         const filtered =
+          hits !== null ||
           input.state !== "all" ||
           input.involvement !== "all" ||
           input.assignee !== undefined ||
           (input.labels ?? []).length > 0;
         const orderBy = input.sort === "created" ? "-created_at" : "-updated_at";
         const items: PlaneApi.PlaneListedWorkItem[] = [];
-        let cursor = input.cursor;
+        const from = readCursor(input.cursor);
+        let cursor = from.plane;
+        // Hits on the pages read so far, this slice's and the earlier ones', kept or not.
+        let listed = from.listed;
         for (let page = 0; page < (filtered ? FILTERED_PAGES : 1); page += 1) {
           const read = yield* plane.listWorkItems({
             projectId: project.id,
@@ -336,13 +505,15 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
             orderBy,
             cursor,
           });
-          items.push(...read.items.filter(keeps));
-          cursor = read.nextCursor ?? undefined;
+          if (complete) listed += read.items.filter((item) => hits.has(item.id)).length;
+          items.push(...read.items.filter((item) => found(item) && keeps(item)));
+          // Once every hit has been listed, later pages hold no more.
+          cursor = complete && listed >= hits.size ? undefined : (read.nextCursor ?? undefined);
           if (cursor === undefined || items.length >= input.limit) break;
         }
         return {
           items: items.map((item) => toSummary(item, project.identifier, site)),
-          nextCursor: cursor ?? null,
+          nextCursor: cursor === undefined ? null : complete ? `${cursor}~${listed}` : cursor,
         };
       }),
 
@@ -352,27 +523,38 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           [plane.site, plane.workItem(key), plane.me().pipe(Effect.orElseSucceed(() => null))],
           { concurrency: 3 },
         );
-        const [page, states] = yield* Effect.all(
+        const [page, states, activities] = yield* Effect.all(
           [
             plane
               .comments({ projectId: item.project, workItemId: item.id, perPage: COMMENTS_PAGE })
               .pipe(Effect.result),
-            stateIds(item.project).pipe(Effect.orElseSucceed(() => [])),
+            plane.states(item.project).pipe(Effect.orElseSucceed(() => [])),
+            plane
+              .activities({
+                projectId: item.project,
+                workItemId: item.id,
+                perPage: ACTIVITIES_PAGE,
+              })
+              .pipe(
+                Effect.map((read) => read.items),
+                Effect.orElseSucceed(() => []),
+              ),
           ],
-          { concurrency: 2 },
+          { concurrency: 3 },
         );
         const read = page._tag === "Success" ? page.success : null;
+        const subjects = yield* eventSubjects(item.project, item.id, activities);
         const summary = toSummary(item, identifier, site, read?.total ?? read?.items.length ?? 0);
         return {
           ...summary,
           body: htmlToMarkdown(item.description_html),
           viewer: me === null ? null : toActor(me).login,
           viewerPermissions: EVERYTHING,
-          states: states.map(toState),
+          states: workflow(states).map(toState),
           comments: (read?.items ?? []).map(toComment),
           commentsCursor: read?.nextCursor ?? null,
           ...(read === null ? { commentsUnavailable: true } : {}),
-          events: [],
+          events: toEvents(activities, { ...subjects, states }),
           linkedPullRequests: [],
         };
       }),
