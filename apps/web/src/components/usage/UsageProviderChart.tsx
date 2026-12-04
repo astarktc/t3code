@@ -67,15 +67,24 @@ function valueFor(
   return metric === "tokens" ? entry.totalTokens : entry.costUsd;
 }
 
+/**
+ * The band order of a grouping. Harnesses and families have a fixed one; environments are known
+ * only at run time, so theirs is the order of the series shown.
+ */
+function bandOrder(groupBy: UsageGroupBy, series: readonly UsageSeries[]) {
+  return groupBy === "environment" ? series : seriesFor(groupBy);
+}
+
 export function buildPeriodColumns(
   periods: readonly string[],
   byPeriod: ReadonlyMap<string, DailyTotals | HourlyTotals>,
   metric: UsageChartMetric,
   groupBy: UsageGroupBy = "harness",
+  series: readonly UsageSeries[] = [],
 ): readonly DayColumn[] {
   return periods.map((period) => {
     const entry = byPeriod.get(period);
-    const bands = seriesFor(groupBy).map(({ key }) => ({
+    const bands = bandOrder(groupBy, series).map(({ key }) => ({
       key,
       value: valueFor(entry, key, metric, groupBy),
     }));
@@ -214,11 +223,11 @@ export function buildChart(
   series: readonly UsageSeries[],
   loadingSeries: ReadonlySet<UsageSeriesKey>,
 ) {
-  const columns = buildPeriodColumns(periods, byPeriod, metric, groupBy);
+  const columns = buildPeriodColumns(periods, byPeriod, metric, groupBy, series);
   // Labels show whole tokens or whole cents, so finer steps would repeat a label.
   const scale = chartScale(columns, loadingSeries, metric === "tokens" ? 1 : 0.01);
   const stepX = periods.length < 2 ? 0 : VIEW_WIDTH / (periods.length - 1);
-  const order = seriesFor(groupBy).map(({ key }) => key);
+  const order = bandOrder(groupBy, series).map(({ key }) => key);
   const paths = series.map(({ key, color }) => {
     const slot = order.indexOf(key);
     const line = curvePath(
@@ -478,6 +487,26 @@ export function UsageProviderChart({
     resolution === "hour" && referenceTime !== undefined
       ? formatRelativeHourShort(period, referenceTime, timeZone, hour12, m, locale)
       : formatPeriod(period);
+  const groupCaption = {
+    harness: {
+      hour: { tokens: gt`Hourly processed tokens by provider`, cost: gt`Hourly cost by provider` },
+      day: { tokens: gt`Daily processed tokens by provider`, cost: gt`Daily cost by provider` },
+    },
+    family: {
+      hour: { tokens: gt`Hourly processed tokens by model`, cost: gt`Hourly cost by model` },
+      day: { tokens: gt`Daily processed tokens by model`, cost: gt`Daily cost by model` },
+    },
+    environment: {
+      hour: {
+        tokens: gt`Hourly processed tokens by environment`,
+        cost: gt`Hourly cost by environment`,
+      },
+      day: {
+        tokens: gt`Daily processed tokens by environment`,
+        cost: gt`Daily cost by environment`,
+      },
+    },
+  } as const;
 
   return (
     <div className="flex flex-col gap-1">
@@ -566,23 +595,7 @@ export function UsageProviderChart({
           sr-only sits on a wrapper: Firefox does not clip a table's caption by the table's own box. */}
       <div className="sr-only">
         <table>
-          <caption>
-            {resolution === "hour"
-              ? metric === "tokens"
-                ? groupBy === "family"
-                  ? gt`Hourly processed tokens by model`
-                  : gt`Hourly processed tokens by provider`
-                : groupBy === "family"
-                  ? gt`Hourly cost by model`
-                  : gt`Hourly cost by provider`
-              : metric === "tokens"
-                ? groupBy === "family"
-                  ? gt`Daily processed tokens by model`
-                  : gt`Daily processed tokens by provider`
-                : groupBy === "family"
-                  ? gt`Daily cost by model`
-                  : gt`Daily cost by provider`}
-          </caption>
+          <caption>{groupCaption[groupBy][resolution][metric]}</caption>
           <thead>
             <tr>
               <th scope="col">{resolution === "hour" ? gt`Hour` : gt`Day`}</th>

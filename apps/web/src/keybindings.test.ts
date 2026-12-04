@@ -1140,6 +1140,7 @@ describe("Usage shortcuts", () => {
   it.each([
     ["h", "usage.group.harness"],
     ["m", "usage.group.family"],
+    ["e", "usage.group.environment"],
   ] as const)("groups usage with %s on Usage", (key, command) => {
     assert.strictEqual(
       resolveShortcutCommand(event({ key }), DEFAULT_RESOLVED_KEYBINDINGS, {

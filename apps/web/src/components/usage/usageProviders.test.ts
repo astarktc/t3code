@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { rankProvidersByMetric, rankSeriesByMetric, seriesFor } from "./usageProviders";
@@ -41,5 +42,24 @@ describe("rankSeriesByMetric", () => {
     expect(ranked("tokens")).toEqual(["openai", "anthropic", "google"]);
     expect(ranked("cost")).toEqual(["anthropic", "google", "openai"]);
     expect(families.map(({ key }) => key)).toEqual(["anthropic", "openai", "google"]);
+  });
+});
+
+describe("seriesFor environments", () => {
+  it("labels environments by name in label order, each keeping one color whatever the input order", () => {
+    const environments = [
+      { environmentId: EnvironmentId.make("work"), label: "Work Mac" },
+      { environmentId: EnvironmentId.make("mbp"), label: "MacBook" },
+      { environmentId: EnvironmentId.make("alien"), label: "Alienware" },
+    ];
+    const series = seriesFor("environment", environments);
+
+    expect(series.map(({ key, label }) => [key, label])).toEqual([
+      ["alien", "Alienware"],
+      ["mbp", "MacBook"],
+      ["work", "Work Mac"],
+    ]);
+    expect(new Set(series.map(({ color }) => color)).size).toBe(3);
+    expect(seriesFor("environment", environments.toReversed())).toEqual(series);
   });
 });

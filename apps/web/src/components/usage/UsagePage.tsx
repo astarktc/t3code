@@ -106,8 +106,8 @@ import {
   rankProvidersByMetric,
   rankSeriesByMetric,
   seriesFor,
+  type UsageEnvironment,
   type UsageGroupBy,
-  type UsageSeries,
   type UsageSeriesKey,
 } from "./usageProviders";
 import {
@@ -512,7 +512,13 @@ export function UsagePage() {
               variant="ghost"
               className="w-auto min-w-0"
             >
-              <SelectValue>{groupBy === "family" ? gt`By model` : gt`By harness`}</SelectValue>
+              <SelectValue>
+                {groupBy === "family"
+                  ? gt`By model`
+                  : groupBy === "environment"
+                    ? gt`By env`
+                    : gt`By harness`}
+              </SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {GROUP_BY_OPTIONS.map((option) => (
@@ -630,6 +636,7 @@ export function UsagePage() {
                 hour12={hour12}
                 days={days}
                 hours={hours}
+                environments={environments}
                 showingKept={showingKept}
                 metric={metric === "tokens" ? "tokens" : "cost"}
                 selectedEnvironments={selectedEnvironments}
@@ -679,6 +686,7 @@ function UsageOverview({
   hour12,
   days,
   hours,
+  environments,
   showingKept,
   metric,
   selectedEnvironments,
@@ -693,6 +701,8 @@ function UsageOverview({
   readonly hour12: boolean;
   readonly days: readonly string[];
   readonly hours: readonly string[];
+  /** Every environment the page knows, selected or not, so Env series keep their colors. */
+  readonly environments: readonly UsageEnvironment[];
   readonly showingKept: boolean;
   readonly metric: "tokens" | "cost";
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
@@ -720,19 +730,38 @@ function UsageOverview({
     (provider) => providersWithData.has(provider) || loading.providers.has(provider),
   );
   const byFamily = groupBy === "family";
+  const byEnvironment = groupBy === "environment";
   const loadingSeriesKeys: ReadonlySet<UsageSeriesKey> = loadingProviders;
-  // Any provider still loading may add to every model family.
+  // Any provider still loading may add to every model family and every environment.
   const isSeriesLoading = (key: UsageSeriesKey) =>
-    byFamily ? loadingPartial : loadingSeriesKeys.has(key);
+    byFamily || byEnvironment ? loadingPartial : loadingSeriesKeys.has(key);
   const activeKeys = new Set<UsageSeriesKey>(
     byFamily
       ? merged.families
           // Family rows count requests, so a request-only family keeps its row.
           .filter((family) => family.records > 0 || family.totalTokens > 0 || family.costUsd > 0)
           .map((family) => family.family)
-      : activeProviders,
+      : byEnvironment
+        ? merged.environments
+            .filter(
+              (environment) =>
+                environment.records > 0 ||
+                environment.sessions > 0 ||
+                environment.totalTokens > 0 ||
+                environment.costUsd > 0,
+            )
+            .map((environment) => environment.environmentId)
+        : activeProviders,
   );
-  const activeSeries = seriesFor(groupBy).filter(({ key }) => activeKeys.has(key));
+  const activeSeries = seriesFor(groupBy, [...merged.environments, ...environments]).filter(
+    ({ key }) => activeKeys.has(key),
+  );
+  const seriesTotals = (key: UsageSeriesKey) =>
+    byFamily
+      ? merged.families.find((entry) => entry.family === key)
+      : byEnvironment
+        ? merged.environments.find((entry) => entry.environmentId === key)
+        : merged.providers.find((entry) => entry.provider === key);
   const chartLoadingSeries = new Set(
     activeSeries.filter(({ key }) => isSeriesLoading(key)).map(({ key }) => key),
   );
@@ -756,17 +785,14 @@ function UsageOverview({
     (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
     0,
   );
-  // Summary rows rank by the selected metric in either grouping; the chart and the table keep
+  // Summary rows rank by the selected metric in every grouping; the chart and the table keep
   // the stable reading order.
-  const rankedSeries = byFamily
-    ? rankSeriesByMetric(
-        activeSeries,
-        (key) => merged.families.find((entry) => entry.family === key),
-        metric,
-      )
-    : rankProvidersByMetric(activeProviders, merged.providers, metric).flatMap((provider) =>
-        activeSeries.filter(({ key }) => key === provider),
-      );
+  const rankedSeries =
+    byFamily || byEnvironment
+      ? rankSeriesByMetric(activeSeries, seriesTotals, metric)
+      : rankProvidersByMetric(activeProviders, merged.providers, metric).flatMap((provider) =>
+          activeSeries.filter(({ key }) => key === provider),
+        );
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -832,13 +858,12 @@ function UsageOverview({
 
           {rankedSeries.map((series) => {
             const { key, label, color, driverKind } = series;
-            const providerTotals = merged.providers.find((entry) => entry.provider === key);
-            const totals = byFamily
-              ? merged.families.find((entry) => entry.family === key)
-              : providerTotals;
+            const totals = seriesTotals(key);
             const share = metric === "cost" ? (totals?.costShare ?? 0) : (totals?.tokenShare ?? 0);
-            // A session can span model families, so families count requests.
-            const count = byFamily ? (totals?.records ?? 0) : (providerTotals?.sessions ?? 0);
+            // A session can span model families, so families count requests. A session runs on
+            // one machine, so environments count sessions like harnesses.
+            const count =
+              totals === undefined ? 0 : "sessions" in totals ? totals.sessions : totals.records;
             const formatted = formatCount(count, locale);
             const countLabel = byFamily
               ? gt`${plural(

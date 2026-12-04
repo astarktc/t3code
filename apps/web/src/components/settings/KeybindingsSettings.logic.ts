@@ -558,6 +558,7 @@ const USAGE_COMMAND_LABELS: Record<
 > = {
   "usage.group.harness": msg("Usage: Group by: Harness"),
   "usage.group.family": msg("Usage: Group by: Model"),
+  "usage.group.environment": msg("Usage: Group by: Env"),
   "usage.cost": msg("Usage: Cost"),
   "usage.tokens": msg("Usage: Tokens"),
   "usage.limits": msg("Usage: Limits"),

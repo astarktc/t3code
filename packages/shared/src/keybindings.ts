@@ -149,6 +149,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   })),
   { key: "h", command: "usage.group.harness", when: "usagePageOpen" },
   { key: "m", command: "usage.group.family", when: "usagePageOpen" },
+  { key: "e", command: "usage.group.environment", when: "usagePageOpen" },
   { key: "c", command: "usage.cost", when: "usagePageOpen" },
   { key: "t", command: "usage.tokens", when: "usagePageOpen" },
   { key: "l", command: "usage.limits", when: "usagePageOpen" },
