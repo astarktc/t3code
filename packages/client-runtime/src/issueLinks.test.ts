@@ -160,6 +160,42 @@ describe("resolveIssueLinkTarget", () => {
     ]).toEqual(["p2", "p1"]);
   });
 
+  it("reads a Plane link only on the connected account's site and workspace", () => {
+    const plane = IssueTrackerKind.make("plane");
+    const trackers = {
+      trackers: [
+        {
+          tracker: plane,
+          displayName: "Plane",
+          host: "plane",
+          scopeNoun: "project",
+          credential: { label: "API key", helpUrl: null },
+          connected: true,
+          account: "julius",
+          detail: null,
+          workspace: "plane.acme.test/acme",
+          scopes: [],
+        },
+      ],
+      bindings: { [ProjectId.make("p1")]: { tracker: plane, scope: "QM" } },
+    };
+    const resolve = (url: string) => resolveIssueLinkTarget({ url, projects, trackers });
+    expect(resolve("https://plane.acme.test/acme/browse/QM-438/")?.ref).toEqual({
+      projectId: "p1",
+      tracker: "plane",
+      host: "plane",
+      scope: "QM",
+      key: "QM-438",
+    });
+    expect(resolve("http://Plane.Acme.test/acme/browse/AI-2")?.ref).toMatchObject({
+      projectId: "p1",
+      scope: "AI",
+    });
+    // The same path on another site or in another workspace is not this account's.
+    expect(resolve("https://plane.evil.test/acme/browse/QM-438/")).toBeNull();
+    expect(resolve("https://plane.acme.test/other/browse/QM-438/")).toBeNull();
+  });
+
   it.each([
     "https://github.com.evil.example/acme/web/issues/7",
     "https://github.com/acme/web/pull/7",
@@ -173,6 +209,7 @@ describe("mayContainStandaloneIssueLink", () => {
     ["[issue](https://linear.app/acme/issue/WEB-17)", true],
     ["[issue](https://LINEAR.APP/acme/issue/WEB-17)", true],
     ["[issue](https://linear.app:443/acme/issue/WEB-17)", true],
+    ["[item](https://plane.acme.test/acme/browse/QM-438/)", true],
     ["[issue](https://github.com/acme/web/issues/7)", false],
   ])("classifies %s as %s", (text, expected) => {
     expect(mayContainStandaloneIssueLink(text)).toBe(expected);
