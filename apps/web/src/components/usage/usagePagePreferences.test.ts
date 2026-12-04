@@ -53,11 +53,11 @@ describe("Usage page preferences", () => {
     });
   });
 
-  it("round-trips grouping by environment", () => {
-    saveUsagePagePreferences({ metric: "cost", windowDays: 30, groupBy: "environment" });
+  it("round-trips grouping by environment over 13 months", () => {
+    saveUsagePagePreferences({ metric: "cost", windowDays: 396, groupBy: "environment" });
     expect(readUsagePagePreferences()).toEqual({
       metric: "cost",
-      windowDays: 30,
+      windowDays: 396,
       groupBy: "environment",
     });
   });

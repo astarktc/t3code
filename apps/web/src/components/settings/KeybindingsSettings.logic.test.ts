@@ -117,6 +117,7 @@ describe("KeybindingsSettings.logic", () => {
       "usage.period.week",
       "usage.period.month",
       "usage.period.quarter",
+      "usage.period.year",
     ];
     for (const bindings of [
       DEFAULT_RESOLVED_KEYBINDINGS,

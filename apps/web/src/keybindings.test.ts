@@ -1184,6 +1184,14 @@ describe("Usage shortcuts", () => {
       }),
       "usage.period.day",
     );
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "%", code: "Digit5", ctrlKey: true, shiftKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        { platform: "Linux", context: { usagePageOpen: true } },
+      ),
+      "usage.period.year",
+    );
     assert.isNull(
       resolveShortcutCommand(shortcut, DEFAULT_RESOLVED_KEYBINDINGS, {
         platform: "Linux",

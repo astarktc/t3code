@@ -92,6 +92,58 @@ export interface HourlyTotals {
   readonly byEnvironment: ReadonlyMap<EnvironmentId, { costUsd: number; totalTokens: number }>;
 }
 
+/** A calendar month's totals (`YYYY-MM`), summed from its days. */
+export interface MonthlyTotals {
+  readonly month: string;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+  readonly byFamily: ReadonlyMap<ModelFamily, { costUsd: number; totalTokens: number }>;
+  readonly byEnvironment: ReadonlyMap<EnvironmentId, { costUsd: number; totalTokens: number }>;
+}
+
+/**
+ * Sums days into calendar months, oldest first. Days are already zone-local, so a day's month
+ * is its `YYYY-MM` prefix. Months without a day of usage are absent.
+ */
+export function monthlyTotals(daily: readonly DailyTotals[]): readonly MonthlyTotals[] {
+  const byMonth = new Map<
+    string,
+    {
+      month: string;
+      costUsd: number;
+      totalTokens: number;
+      byProvider: Map<UsageProviderKind, { costUsd: number; totalTokens: number }>;
+      byFamily: Map<ModelFamily, { costUsd: number; totalTokens: number }>;
+      byEnvironment: Map<EnvironmentId, { costUsd: number; totalTokens: number }>;
+    }
+  >();
+  for (const day of daily) {
+    const key = day.day.slice(0, 7);
+    const month = byMonth.get(key) ?? {
+      month: key,
+      costUsd: 0,
+      totalTokens: 0,
+      byProvider: new Map(),
+      byFamily: new Map(),
+      byEnvironment: new Map(),
+    };
+    month.costUsd += day.costUsd;
+    month.totalTokens += day.totalTokens;
+    for (const [provider, totals] of day.byProvider) {
+      addPeriodTotals(month.byProvider, provider, totals.costUsd, totals.totalTokens);
+    }
+    for (const [family, totals] of day.byFamily) {
+      addPeriodTotals(month.byFamily, family, totals.costUsd, totals.totalTokens);
+    }
+    for (const [environmentId, totals] of day.byEnvironment) {
+      addPeriodTotals(month.byEnvironment, environmentId, totals.costUsd, totals.totalTokens);
+    }
+    byMonth.set(key, month);
+  }
+  return [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
+}
+
 export interface CostQuality {
   readonly providerReportedShare: number;
   readonly modelPricedShare: number;
