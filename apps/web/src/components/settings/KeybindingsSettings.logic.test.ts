@@ -109,6 +109,7 @@ describe("KeybindingsSettings.logic", () => {
       "usage.open",
       "usage.group.harness",
       "usage.group.family",
+      "usage.group.environment",
       "usage.cost",
       "usage.tokens",
       "usage.limits",

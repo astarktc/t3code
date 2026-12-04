@@ -111,6 +111,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "editor.openFavorite",
   "usage.group.harness",
   "usage.group.family",
+  "usage.group.environment",
   "usage.cost",
   "usage.tokens",
   "usage.limits",
