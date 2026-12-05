@@ -28,7 +28,9 @@ patched (this repo)       ← product patches, then ONE fork-infra commit
   `usage-env-and-year` (on top of the Usage Group by: Model commits),
   `plane-issue-tracker` (worktree `~/Projects/forks/t3code-plane`)), so it can be offered
   upstream as a clean diff. A third party's open upstream PR that we carry needs no reference
-  branch: `git fetch upstream pull/<n>/head` restores it.
+  branch: `git fetch upstream pull/<n>/head` restores it. The two carried Antigravity PRs have
+  one anyway: `antigravity-file-token-storage` (#41982 plus our gap fix) and
+  `antigravity-limits-email-dedup` (#48198).
 - **Remotes:** `upstream` = pingdotgg/t3code, `origin` = astarktc/t3code (public fork, backup of
   `patched`). History before the stack moved onto `main` is preserved under the
   `archive/trial-*` tags on `origin` (including the worked migration-repair scripts).
@@ -306,6 +308,34 @@ Per-patch invariants to grep on every new base:
   come from `plane` entries in web `issuePresentation.tsx` (`STANDALONE_TRACKERS`) and
   `IssueTrackerSettings.tsx` (`TRACKER_ICONS`); if upstream makes those descriptor-driven, drop
   the entries. Drop it when upstream ships Plane, or bare-key linking for standalone trackers.
+- **Antigravity sign-in in the profile file** (upstream-bound fix, issue #41973; third-party PR
+  #41982 carried verbatim, plus our own gap commit; server-only): on macOS, agy 1.5.16 and later
+  keeps a Google sign-in in the Keychain (service `gemini`, account `antigravity`). It writes
+  `<profile>/antigravity-acp/antigravity-oauth-token` only when `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`
+  is set, and the usage probe (`makeAntigravityUsageProbe`) reads only that file. Grep
+  `apps/server/src/provider/antigravityAuthSupport.ts`: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` in
+  `removedEnvironmentKeys`, set to `"1"` for `oauth-personal` in `antigravityEnvironment` and
+  unconditionally in `antigravityUsageEnvironment` (our commit). #41982 strips the variable
+  everywhere but sets it only for `agy acp`, so on a new base check the usage environment
+  separately. `rg -n "ChildProcess.make|spawner.spawn" apps/server/src/provider -g '*ntigravity*'
+  -g '!*.test.ts'` lists every `agy` spawn. Each must take its environment from
+  `antigravityEnvironment` (through `buildAntigravityAcpSpawnInput`) or from
+  `antigravityUsageEnvironment`: today `agy acp`, the `--login` sign-in, the installer probe,
+  the browser preflight and `agy usage`. The CLI does not move an existing Keychain sign-in into
+  the file, so each Mac needs one fresh Google sign-in after the first deploy. Drop the PR
+  commits when #41982 merges; drop ours only if upstream sets the variable for `agy usage` too.
+- **Antigravity account email for Limits** (upstream-bound fix, issue #47957; third-party PR
+  #48198 carried verbatim; server-only): the driver reads `id_token_email` from the profile
+  token file (`readAntigravityAccountEmail`, `antigravityOAuthTokenPath` in
+  `antigravityAuthSupport.ts`) and sets `provider.auth.email` on health checks and session
+  starts (`readAccountEmail` in `AntigravityProvider.ts`, wired in
+  `Drivers/AntigravityDriver.ts`), and `carrySavedAntigravityAccount` (`ProviderRegistry.ts`)
+  adopts a new email. `collectLimitAccounts` (`packages/shared/src/usageLimits.ts`) then merges
+  one Google account across environments by `auth.email`. A new sign-in (`onSignedIn`) drops the
+  old email until the next read. On macOS it depends on the token file above. If upstream renames the token file or
+  its `id_token_email` key, or adds a `credentialFingerprint` for Antigravity, re-check. Drop
+  it when #48198 merges or upstream ships equivalent dedup. If the PR closes unmerged (it
+  states a Gemini author model), keep it as our own patch.
 - **Files tree follows symlinks out of the project** (upstream code since #44381, which replaced
   our patch; no longer carried): a project link to a folder or file outside the root is listed,
   expands and reads read-only (`readOnly` on the read result), previews get a single-file
