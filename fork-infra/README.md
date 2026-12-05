@@ -98,6 +98,11 @@ pre-commit (only `git commit` does), so `update.sh` is unaffected.
    merge of `main`. A PR left behind gets `needs-rebase`, closes after 7 days in conflict, and an
    old one is bulk-closed (Quartermaster `research/dev-workflow_t3code-upstream-contribution.md`,
    lesson 6).
+7. **Re-check upstream's contribution rules**: run the policy-file `git log` from the intro of
+   Quartermaster `research/dev-workflow_t3code-upstream-contribution.md`, with `--since=` set to
+   that file's frontmatter `date`. If it lists any commit other than a `VOUCHED.td` vouch or
+   denounce line, refresh the research file in place and supersede QM-220's UPSTREAM CHANNEL in
+   the same session, or file a QM item when this absorption can't carry it.
 
 ## `update.sh`
 
@@ -334,8 +339,8 @@ Per-patch invariants to grep on every new base:
   one Google account across environments by `auth.email`. A new sign-in (`onSignedIn`) drops the
   old email until the next read. On macOS it depends on the token file above. If upstream renames the token file or
   its `id_token_email` key, or adds a `credentialFingerprint` for Antigravity, re-check. Drop
-  it when #48198 merges or upstream ships equivalent dedup. If the PR closes unmerged (it
-  states a Gemini author model), keep it as our own patch.
+  it when #48198 merges or upstream ships equivalent dedup. If the PR closes unmerged, keep it
+  as our own patch.
 - **Files tree follows symlinks out of the project** (upstream code since #44381, which replaced
   our patch; no longer carried): a project link to a folder or file outside the root is listed,
   expands and reads read-only (`readOnly` on the read result), previews get a single-file
