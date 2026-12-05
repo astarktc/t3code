@@ -21,6 +21,7 @@ import {
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
   antigravityLoginResponse,
+  antigravityUsageEnvironment,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
@@ -158,6 +159,29 @@ describe("Antigravity process environment", () => {
     });
     expect(personal.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
     expect(personal.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+  });
+
+  it("runs `agy usage` on the copied profile token, never the shared keyring entry", () => {
+    const env = antigravityUsageEnvironment(
+      {
+        HOME: "/home/developer",
+        PATH: "/usr/bin",
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
+        agy_cli_force_file_token_storage: "false",
+      },
+      "/t3/profile/usage-home",
+      undefined,
+    );
+
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/t3/profile/usage-home",
+      USERPROFILE: "/t3/profile/usage-home",
+      SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    });
   });
 });
 
