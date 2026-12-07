@@ -25,10 +25,18 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import {
+  antigravityAuthUsesBrowser,
+  antigravityOAuthTokenPath,
   antigravityUsageEnvironment,
+  parseAntigravityAccountEmail,
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
 import type { AntigravityInstallationError } from "./AntigravityInstallation.ts";
+
+export interface AntigravityUsageProbeResult {
+  readonly usageLimits: ServerProviderUsageLimits;
+  readonly accountEmail?: string | undefined;
+}
 
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
@@ -131,7 +139,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* HostProcess.Platform,
     input.environment,
   );
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+  const tokenPath = antigravityOAuthTokenPath(path, input.profileDirectory);
   const usageHome = path.join(input.profileDirectory, "usage-home");
   const usageTokenPath = path.join(
     usageHome,
@@ -140,22 +148,34 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     "antigravity-oauth-token",
   );
 
+  const withAccountEmail = (
+    usageLimits: ServerProviderUsageLimits,
+    accountEmail: string | undefined,
+  ): AntigravityUsageProbeResult =>
+    accountEmail ? { usageLimits, accountEmail } : { usageLimits };
+
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     // API-key and Agent Platform sign-ins have no account quota.
-    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
-      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    if (!antigravityAuthUsesBrowser(input.authMethod)) {
+      return withAccountEmail(
+        makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" }),
+        undefined,
+      );
     }
     const hasToken = yield* fs.exists(tokenPath);
     if (!hasToken) {
       yield* fs.remove(usageTokenPath, { force: true });
       // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
       if (input.authMethod !== "oauth-personal") {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: SIGN_IN_MESSAGE,
-        });
+        return withAccountEmail(
+          makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: SIGN_IN_MESSAGE,
+          }),
+          undefined,
+        );
       }
     }
     const executable = yield* input.executable;
@@ -163,66 +183,107 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       executable.version !== null &&
       compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
     ) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
+      return withAccountEmail(
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: UPDATE_MESSAGE,
+        }),
+        undefined,
+      );
     }
     yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    if (hasToken) {
-      // Copy each time so the read follows the instance's current sign-in, not an older account.
-      yield* fs.copyFile(tokenPath, usageTokenPath);
+    // Read once so the email and the token copied for `agy usage` come from the same snapshot.
+    // Copy each time so the read follows the instance's current sign-in, not an older account.
+    const tokenContents = hasToken ? yield* fs.readFileString(tokenPath) : undefined;
+    const accountEmail =
+      tokenContents === undefined ? undefined : parseAntigravityAccountEmail(tokenContents);
+    if (tokenContents !== undefined) {
+      yield* fs.writeFileString(usageTokenPath, tokenContents);
       yield* fs.chmod(usageTokenPath, 0o600);
     }
-    // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
-    // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in".
-    const env = antigravityUsageEnvironment(
-      input.environment,
-      hasToken ? usageHome : undefined,
-      caBundlePath,
-    );
-    const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
-      env,
-    });
-    const child = yield* spawner.spawn(
-      ChildProcess.make(resolved.command, resolved.args, {
-        cwd: usageHome,
+    return yield* Effect.gen(function* () {
+      // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
+      // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in".
+      const env = antigravityUsageEnvironment(
+        input.environment,
+        hasToken ? usageHome : undefined,
+        caBundlePath,
+      );
+      const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
         env,
-        extendEnv: false,
-        shell: resolved.shell,
-        stdin: "ignore",
-      }),
-    );
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [
-        collectUint8StreamText({ stream: child.stdout, maxBytes: 256 * 1024 }),
-        collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
-        child.exitCode,
-      ],
-      { concurrency: "unbounded" },
-    );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
-    if (/please sign in/i.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
       });
-    }
-    // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
-    if (/unexpected argument "usage"/.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
-    }
-    return yield* Effect.logWarning("Antigravity usage read failed.", {
-      exitCode: Number(exitCode),
+      const child = yield* spawner.spawn(
+        ChildProcess.make(resolved.command, resolved.args, {
+          cwd: usageHome,
+          env,
+          extendEnv: false,
+          shell: resolved.shell,
+          stdin: "ignore",
+        }),
+      );
+      const [stdout, stderr, exitCode] = yield* Effect.all(
+        [
+          collectUint8StreamText({ stream: child.stdout, maxBytes: 256 * 1024 }),
+          collectUint8StreamText({ stream: child.stderr, maxBytes: 16 * 1024 }),
+          child.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (Number(exitCode) === 0) {
+        return withAccountEmail(
+          antigravityUsageOutputToLimits(stdout.text, checkedAt),
+          accountEmail,
+        );
+      }
+      if (/please sign in/i.test(stderr.text)) {
+        return withAccountEmail(
+          makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: SIGN_IN_MESSAGE,
+          }),
+          accountEmail,
+        );
+      }
+      // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
+      if (/unexpected argument "usage"/.test(stderr.text)) {
+        return withAccountEmail(
+          makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: UPDATE_MESSAGE,
+          }),
+          accountEmail,
+        );
+      }
+      return yield* Effect.logWarning("Antigravity usage read failed.", {
+        exitCode: Number(exitCode),
+      }).pipe(
+        Effect.as(
+          withAccountEmail(
+            makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "probeFailed",
+              message: FAILED_MESSAGE,
+            }),
+            accountEmail,
+          ),
+        ),
+      );
     }).pipe(
-      Effect.as(
-        makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
+      Effect.timeout("30 seconds"),
+      Effect.catch(() =>
+        Effect.map(DateTime.now, (now) =>
+          withAccountEmail(
+            makeUnavailableUsageLimits({
+              checkedAt: DateTime.formatIso(now),
+              reason: "probeFailed",
+              message: FAILED_MESSAGE,
+            }),
+            accountEmail,
+          ),
+        ),
       ),
     );
   });
@@ -233,11 +294,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       Effect.timeout("30 seconds"),
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>
-          makeUnavailableUsageLimits({
-            checkedAt: DateTime.formatIso(now),
-            reason: "probeFailed",
-            message: FAILED_MESSAGE,
-          }),
+          withAccountEmail(
+            makeUnavailableUsageLimits({
+              checkedAt: DateTime.formatIso(now),
+              reason: "probeFailed",
+              message: FAILED_MESSAGE,
+            }),
+            undefined,
+          ),
         ),
       ),
     ),

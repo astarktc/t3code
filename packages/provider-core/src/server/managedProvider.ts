@@ -111,7 +111,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     readonly settings: Settings;
     readonly snapshot: ServerProvider;
     readonly getSnapshot: Effect.Effect<ServerProvider>;
-    readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
+    readonly publishSnapshot: (
+      snapshot: ServerProvider,
+      options?: { readonly resetUsageLimits?: boolean },
+    ) => Effect.Effect<void>;
     /**
      * Releases explicit `refresh` callers waiting for this enrichment pass without exiting the
      * fiber. Use when `enrichSnapshot` also keeps a long-lived stream open after initial work.
@@ -176,25 +179,37 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const publishEnrichedSnapshot = Effect.fn("publishEnrichedSnapshot")(function* (
     generation: number,
     nextSnapshot: ServerProvider,
+    options?: { readonly resetUsageLimits?: boolean },
   ) {
     const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
       if (state.enrichmentGeneration !== generation) {
         return [null, state] as const;
       }
-      // Enrichment must not revert usage updates newer than its input snapshot.
+      const differs = (a: string | undefined, b: string | undefined) =>
+        a !== undefined && b !== undefined && a !== b;
+      const switchedAccount =
+        differs(nextSnapshot.auth.email?.toLowerCase(), state.snapshot.auth.email?.toLowerCase()) ||
+        differs(nextSnapshot.auth.workspaceId, state.snapshot.auth.workspaceId);
+      const resetUsageLimits = switchedAccount || options?.resetUsageLimits === true;
+      // Enrichment must not revert usage updates newer than its input snapshot for the same account.
       const merged = withUsageLimits(
-        state.usageAuthLabel === undefined
+        resetUsageLimits || state.usageAuthLabel === undefined
           ? nextSnapshot
           : {
               ...nextSnapshot,
               auth: { ...nextSnapshot.auth, label: state.usageAuthLabel ?? undefined },
             },
-        state.snapshot.usageLimits,
+        resetUsageLimits ? nextSnapshot.usageLimits : state.snapshot.usageLimits,
       );
-      if (state.published && Equal.equals(state.snapshot, merged)) {
+      const usageAuthLabel = resetUsageLimits ? undefined : state.usageAuthLabel;
+      if (
+        state.published &&
+        usageAuthLabel === state.usageAuthLabel &&
+        Equal.equals(state.snapshot, merged)
+      ) {
         return [null, state] as const;
       }
-      return [merged, { ...state, snapshot: merged, published: true }] as const;
+      return [merged, { ...state, snapshot: merged, usageAuthLabel, published: true }] as const;
     });
     if (snapshotToPublish === null) {
       return;
@@ -245,7 +260,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             settings,
             snapshot,
             getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
-            publishSnapshot: (nextSnapshot) => publishEnrichedSnapshot(generation, nextSnapshot),
+            publishSnapshot: (nextSnapshot, options) =>
+              publishEnrichedSnapshot(generation, nextSnapshot, options),
             signalEnriched,
           }),
         ).pipe(
