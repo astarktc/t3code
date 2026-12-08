@@ -1,7 +1,11 @@
 import { UsageProviderKind } from "@t3tools/contracts/usage";
 import * as Schema from "effect/Schema";
 
-import { getLocalStorageItem, writeLocalStorageValue } from "../../hooks/useLocalStorage";
+import {
+  getLocalStorageItem,
+  useLocalStorage,
+  writeLocalStorageValue,
+} from "../../hooks/useLocalStorage";
 import { FORK_USAGE_PREFERENCE_FIELDS, MONTHS_WINDOW_DAYS } from "./fork/usageViewOptions";
 
 const STORAGE_KEY = "t3code:usage-page-preferences:v1";
@@ -24,6 +28,7 @@ export function readUsagePagePreferences(): UsagePagePreferences {
   }
 }
 
+/** Notifies `useUsageHiddenProviders` readers in this tab too. */
 export function saveUsagePagePreferences(patch: Partial<UsagePagePreferences>): void {
   writeLocalStorageValue(
     STORAGE_KEY,
@@ -32,4 +37,19 @@ export function saveUsagePagePreferences(patch: Partial<UsagePagePreferences>): 
     UsagePagePreferencesSchema,
     { keepRejected: true },
   );
+}
+
+/** Providers hidden on the Usage page, kept current for surfaces outside it. */
+export function useUsageHiddenProviders(): readonly UsageProviderKind[] {
+  const [preferences] = useLocalStorage(
+    STORAGE_KEY,
+    DEFAULT_PREFERENCES,
+    UsagePagePreferencesSchema,
+  );
+  return preferences.hiddenProviders ?? [];
+}
+
+/** Makes the Usage page open on Limits next time it mounts. */
+export function showLimitsOnUsagePage(): void {
+  saveUsagePagePreferences({ metric: "limits" });
 }
