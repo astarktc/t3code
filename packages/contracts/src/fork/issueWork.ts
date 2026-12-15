@@ -44,6 +44,11 @@ export const FORK_ISSUE_SUMMARY_FIELDS = {
   startDate: Schema.optionalKey(Schema.NullOr(IssueCalendarDate)),
   targetDate: Schema.optionalKey(Schema.NullOr(IssueCalendarDate)),
   unavailableFields: Schema.optionalKey(Schema.Array(IssueUnavailableField)),
+  /**
+   * A proposal waiting in the tracker's Intake, not a work item: read-only, no workflow. Accepted
+   * entries are ordinary work items and never carry it.
+   */
+  intakeStatus: Schema.optionalKey(Schema.Literals(["pending"])),
 };
 
 export const FORK_ISSUE_LIST_INPUT_FIELDS = {
@@ -57,6 +62,15 @@ export const FORK_ISSUE_LIST_INPUT_FIELDS = {
     ),
   ),
 };
+
+/**
+ * Whether the issue takes writes here: never a pending Intake entry, which the tracker refuses
+ * until it is accepted. For surfaces that report `writable` without the viewer's permissions.
+ */
+export const issueTakesWrites = (detail: {
+  readonly writable: boolean;
+  readonly intakeStatus?: "pending" | undefined;
+}) => detail.writable && detail.intakeStatus === undefined;
 
 /** Whether a listing that names `scopes` reads `scope`; one that names none reads every scope. */
 export function issueListReadsScope(
