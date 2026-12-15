@@ -776,6 +776,10 @@
       "types": "./src/issueList.ts",
       "default": "./src/issueList.ts"
     },
+    "./fork/issueWorkPicture": {
+      "types": "./src/fork/issueWorkPicture.ts",
+      "default": "./src/fork/issueWorkPicture.ts"
+    },
     "./pull-request-query": {
       "types": "./src/pullRequestQuery.ts",
       "default": "./src/pullRequestQuery.ts"
