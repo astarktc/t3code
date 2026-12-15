@@ -28,6 +28,7 @@ import {
 } from "../shared/issueUrl.ts";
 import { hasUnwritableContent, htmlToMarkdown, markdownToHtml } from "./html.ts";
 import * as PlaneApi from "./PlaneApi.ts";
+import { foreignParentProject, workPictureOf } from "./workPicture.ts";
 
 const DESCRIPTOR: StandaloneIssueTrackerDescriptor = {
   tracker: PlaneApi.KIND,
@@ -236,10 +237,26 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
     const issueUrl = (key: string) =>
       Effect.map(plane.site, (site) => planeIssueUrl(site.origin, site.slug, key));
 
+    /**
+     * Each project's identifier by id, for the items' parents: the item's own project, and the
+     * project list (kept metadata) only when a parent lives in another project.
+     */
+    const projectIdentifiers = Effect.fn("PlaneIssueTracker.projectIdentifiers")(function* (
+      own: { readonly id: string; readonly identifier: string },
+      items: ReadonlyArray<PlaneApi.PlaneListedWorkItem>,
+    ) {
+      const known = new Map([[own.id, own.identifier]]);
+      if (!items.some((item) => foreignParentProject(item) !== null)) return known;
+      const projects = yield* plane.projects().pipe(Effect.orElseSucceed(() => []));
+      for (const project of projects) known.set(project.id, project.identifier);
+      return known;
+    });
+
     function toSummary(
       item: PlaneApi.PlaneListedWorkItem,
       identifier: string,
       site: PlaneApi.PlaneSite,
+      identifiers: ReadonlyMap<string, string>,
       commentCount = 0,
     ): TrackerIssueSummary {
       const key = `${identifier}-${item.sequence_id}`;
@@ -266,6 +283,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
             : [{ name: found.name, color: found.color ?? null }];
         }),
         commentCount,
+        ...workPictureOf(item, (projectId) => identifiers.get(projectId)),
       };
     }
 
@@ -511,8 +529,9 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           cursor = complete && listed >= hits.size ? undefined : (read.nextCursor ?? undefined);
           if (cursor === undefined || items.length >= input.limit) break;
         }
+        const identifiers = yield* projectIdentifiers(project, items);
         return {
-          items: items.map((item) => toSummary(item, project.identifier, site)),
+          items: items.map((item) => toSummary(item, project.identifier, site, identifiers)),
           nextCursor: cursor === undefined ? null : complete ? `${cursor}~${listed}` : cursor,
         };
       }),
@@ -544,7 +563,14 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         );
         const read = page._tag === "Success" ? page.success : null;
         const subjects = yield* eventSubjects(item.project, item.id, activities);
-        const summary = toSummary(item, identifier, site, read?.total ?? read?.items.length ?? 0);
+        const identifiers = yield* projectIdentifiers({ id: item.project, identifier }, [item]);
+        const summary = toSummary(
+          item,
+          identifier,
+          site,
+          identifiers,
+          read?.total ?? read?.items.length ?? 0,
+        );
         return {
           ...summary,
           body: htmlToMarkdown(item.description_html),

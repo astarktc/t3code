@@ -90,6 +90,25 @@ const WorkItemDescription = projection({
 export type PlaneWorkItemDescription = typeof WorkItemDescription.schema.Type;
 
 /**
+ * Expanded, the parent's id, number and project (`IssueLiteSerializer`); a Plane without that
+ * expansion answers the id alone, and an older one an object of nulls for no parent.
+ */
+const ParentRef = Schema.Struct({
+  id: Schema.optional(Schema.NullOr(Schema.String)),
+  sequence_id: Schema.optional(Schema.NullOr(Schema.Number)),
+  project_id: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type PlaneParentRef = typeof ParentRef.Type;
+
+/** What a work picture reads beside the listing (QM-564); dates are calendar days. */
+const WORK_PICTURE = {
+  parent: Schema.optional(Schema.NullOr(Schema.Union([ParentRef, Schema.String]))),
+  priority: Schema.optional(Schema.NullOr(Schema.String)),
+  start_date: Schema.optional(Schema.NullOr(Schema.String)),
+  target_date: Schema.optional(Schema.NullOr(Schema.String)),
+};
+
+/**
  * Everything a listing shows; the description stays behind, as the largest field by far. Expanded
  * relations arrive as objects; a field read without expansion is an id.
  */
@@ -102,6 +121,7 @@ const LISTED_WORK_ITEM = {
   created_at: Schema.String,
   updated_at: Schema.String,
   completed_at: Schema.optional(Schema.NullOr(Schema.String)),
+  ...WORK_PICTURE,
 };
 const ListedWorkItem = projection(LISTED_WORK_ITEM);
 export type PlaneListedWorkItem = typeof ListedWorkItem.schema.Type;
@@ -345,7 +365,7 @@ export class PlaneApi extends Context.Service<
   }
 >()("@t3tools/issue-tracker-plane/server/PlaneApi") {}
 
-const ITEM_EXPAND = "state,labels,assignees,created_by";
+const ITEM_EXPAND = "state,labels,assignees,created_by,parent";
 
 export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
