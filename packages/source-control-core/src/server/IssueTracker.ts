@@ -135,6 +135,8 @@ export interface IssueTrackerApi {
         readonly refresh?: boolean | undefined;
       },
   ) => Effect.Effect<TrackerIssuePage, IssueTrackerError>;
+  /** Fork (QM-564): pending Intake entries, paged like `listIssues`; absent without an Intake. */
+  readonly listIntake?: IssueTrackerApi["listIssues"];
 
   /** Summaries for the requested keys only. Omit issues the viewer cannot read. */
   readonly getIssueSummaries?: (
