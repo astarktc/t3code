@@ -86,6 +86,8 @@ import {
 } from "../pullRequest/pullRequestPresentation";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { IssueDetailGhost } from "./IssueDetailGhost";
+import { IssueFieldEmpty } from "./fork/IssueFieldEmpty";
+import { IssueIntakeNote } from "./fork/IssueIntakeNote";
 import { IssueThreadLinks } from "./IssueThreadLinks";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
@@ -858,6 +860,7 @@ export function IssueDetailPanel({
                 <T>Read-only</T>
               </span>
             )}
+            <IssueIntakeNote detail={detail} />
           </PullRequestMetaLine>
 
           <WorkflowRunsAbout item={workflowRunsAboutIssue(reference, detail)} />
@@ -920,7 +923,9 @@ export function IssueDetailPanel({
             <span className="flex min-w-0 flex-wrap items-center gap-1">
               {detail.labels.length === 0 ? (
                 <span className="text-muted-foreground">
-                  <T context="no labels">None</T>
+                  <IssueFieldEmpty detail={detail} field="labels">
+                    <T context="no labels">None</T>
+                  </IssueFieldEmpty>
                 </span>
               ) : (
                 detail.labels.map((label) => (
@@ -949,7 +954,9 @@ export function IssueDetailPanel({
             <span className="flex min-w-0 flex-wrap items-center gap-1.5">
               {detail.assignees.length === 0 ? (
                 <span className="text-muted-foreground">
-                  <T context="no assignees">None</T>
+                  <IssueFieldEmpty detail={detail} field="assignees">
+                    <T context="no assignees">None</T>
+                  </IssueFieldEmpty>
                 </span>
               ) : (
                 detail.assignees.map((actor) => (
