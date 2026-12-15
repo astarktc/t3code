@@ -58,6 +58,7 @@ import { asIssueTrackerAccount } from "@t3tools/source-control-core/server/Issue
 import { parseUrl } from "@t3tools/shared/url";
 import { issueListReadsScope } from "@t3tools/contracts/fork/issueWork";
 import { issueListing } from "./fork/issueListing.ts";
+import { detailReadKey, detailReadKeys, detailReadOptions } from "./fork/detailReads.ts";
 
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import {
@@ -285,12 +286,8 @@ const make = Effect.gen(function* () {
   /** After a write, the next read must see it. */
   const invalidateDetail = (project: ProjectTrackerBinding, key: string) =>
     Effect.forEach(
-      [false, true],
-      (brief) =>
-        Cache.invalidate(
-          details,
-          new DetailRead(detailCacheKey(project, key, brief), Effect.never),
-        ),
+      [false, true].flatMap((brief) => detailReadKeys(detailCacheKey(project, key, brief))),
+      (cacheKey) => Cache.invalidate(details, new DetailRead(cacheKey, Effect.never)),
       { discard: true },
     );
 
@@ -732,7 +729,7 @@ const make = Effect.gen(function* () {
       Effect.flatMap((project) => {
         const read = (brief: boolean) =>
           new DetailRead(
-            detailCacheKey(project, input.key, brief),
+            detailReadKey(detailCacheKey(project, input.key, brief), input),
             project.api
               .getIssue({
                 cwd: project.project.workspaceRoot,
@@ -740,6 +737,7 @@ const make = Effect.gen(function* () {
                 scope: project.scope,
                 key: input.key,
                 brief,
+                ...detailReadOptions(input),
               })
               .pipe(Effect.mapError(toIssueError("detail"))),
           );
