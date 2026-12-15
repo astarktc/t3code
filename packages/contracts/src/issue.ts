@@ -17,7 +17,11 @@ import {
   PullRequestReactionContent,
   PullRequestState,
 } from "./pullRequest.ts";
-import { FORK_ISSUE_LIST_INPUT_FIELDS, FORK_ISSUE_SUMMARY_FIELDS } from "./fork/issueWork.ts";
+import {
+  FORK_ISSUE_DETAIL_INPUT_FIELDS,
+  FORK_ISSUE_LIST_INPUT_FIELDS,
+  FORK_ISSUE_SUMMARY_FIELDS,
+} from "./fork/issueWork.ts";
 
 /**
  * Which tracker an issue lives in. Git hosts reuse their `SourceControlProviderKind` spelling
@@ -296,6 +300,7 @@ export const IssueDetailInput = Schema.Struct({
   ...IssueRef.fields,
   /** An explicit refresh reads the tracker instead of a recently shared read. */
   refresh: Schema.optional(Schema.Boolean),
+  ...FORK_ISSUE_DETAIL_INPUT_FIELDS,
 });
 export type IssueDetailInput = typeof IssueDetailInput.Type;
 
