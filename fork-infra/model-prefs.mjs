@@ -106,6 +106,9 @@ const knownIds = [
     "gpt-6.1-sol-healthcare",
     "gpt-6.2-astra-healthcare",
     "gpt-6.2-sol-healthcare",
+    "gpt-6-luna-healthcare",
+    "gpt-6.1-terra-healthcare",
+    "gpt-6.3-astra-healthcare",
   ].map((m) => `openai/${m}`),
   ...[
     "gpt-5.3-codex-spark",
