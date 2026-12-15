@@ -57,6 +57,7 @@ import {
 import { asIssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
 import { parseUrl } from "@t3tools/shared/url";
 import { issueListReadsScope } from "@t3tools/contracts/fork/issueWork";
+import { issueListing } from "./fork/issueListing.ts";
 
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -474,6 +475,7 @@ const make = Effect.gen(function* () {
     for (const project of supported) {
       if (host !== undefined && project.host !== host) continue;
       if (!issueListReadsScope(input, project.scope)) continue;
+      if (issueListing(input, project.api) === null) continue;
       const key = listCursorKey(project);
       if (!scopes.has(key)) scopes.set(key, project);
     }
@@ -550,7 +552,7 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.map((viewer) => ({ involvement, viewer })));
           const page = yield* filter.pipe(
             Effect.flatMap((filter) =>
-              project.api.listIssues({
+              issueListing(input, project.api)!({
                 ...filter,
                 cwd: project.project.workspaceRoot,
                 host: project.host,
