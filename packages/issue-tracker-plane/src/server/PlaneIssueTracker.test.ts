@@ -952,6 +952,78 @@ describe("PlaneIssueTracker", () => {
     }),
   );
 
+  it.effect("reads what blocks a work item and what it blocks with its detail", () =>
+    Effect.gen(function* () {
+      const AI = { id: "p_ai", identifier: "AI", name: "Life admin" };
+      const ref = (id: string, projectId = QM.id) => ({ project_id: projectId, issue_id: id });
+      const crowd = Array.from({ length: 9 }, (_, index) => ref(`i_${30 + index}`));
+      let relations: () => unknown = () => ({
+        blocked_by: [ref("i_5"), ref("i_ai3", AI.id), ref("i_hidden", "p_hidden")],
+        blocking: [ref("i_20"), ...crowd],
+        relates_to: [ref("i_99")],
+      });
+      const related: Record<string, unknown> = {
+        [`${QM.id}/i_5`]: item(5, { state: STARTED }),
+        [`${AI.id}/i_ai3`]: { ...item(3, { state: DONE }), id: "i_ai3", project: AI.id },
+        [`${QM.id}/i_20`]: item(20, { state: BACKLOG }),
+      };
+      for (const each of crowd) {
+        const sequence = Number(each.issue_id.slice(2));
+        related[`${QM.id}/${each.issue_id}`] = item(sequence);
+      }
+      const { tracker, requests } = fakePlane({
+        "GET /api/v1/users/me/": () => JULIUS,
+        [`GET ${WS}/projects/`]: () => page([QM, AI]),
+        [`GET ${WS}/work-items/QM-10/`]: () => item(10),
+        [`GET ${WS}/projects/p_qm/work-items/i_10/comments/`]: () => page([]),
+        [`GET ${WS}/projects/p_qm/states/`]: () => page([STARTED]),
+        [`GET ${WS}/projects/p_qm/work-items/i_10/activities/`]: () => page([]),
+        [`GET ${WS}/projects/p_qm/work-items/i_10/relations/`]: () => relations(),
+        ...Object.fromEntries(
+          Object.keys(related).map((path) => {
+            const [projectId, id] = path.split("/");
+            return [
+              `GET ${WS}/projects/${projectId}/work-items/${id}/`,
+              ({ query }: Seen) => {
+                expect(query.get("expand")).toBe("state");
+                return related[path];
+              },
+            ];
+          }),
+        ),
+      });
+      const api = yield* tracker;
+      // A plain detail (sidebar status, hover, prefetch) reads no relations.
+      const plain = yield* api.getIssue({ ...target, key: "QM-10" });
+      expect("blockers" in plain).toBe(false);
+      expect(requests.some((request) => request.path.includes("/relations/"))).toBe(false);
+
+      const detail = yield* api.getIssue({ ...target, key: "QM-10", blockers: true });
+      expect(detail.blockers?.blockedBy).toEqual([
+        { itemId: "i_5", key: "QM-5", title: "Item 5", stateGroup: "started" },
+        { itemId: "i_ai3", key: "AI-3", title: "Item 3", stateGroup: "completed" },
+        // In a project this account cannot see: Plane answers 404, so only the id is known.
+        { itemId: "i_hidden", key: null, title: null },
+      ]);
+      expect(detail.blockers?.blocking.slice(0, 2)).toEqual([
+        { itemId: "i_20", key: "QM-20", title: "Item 20", stateGroup: "backlog" },
+        { itemId: "i_30", key: "QM-30", title: "Item 30", stateGroup: "started" },
+      ]);
+      // Only the first eight related items are read by name; the rest keep their ids.
+      expect(detail.blockers?.blocking.at(-1)).toEqual({ itemId: "i_38", key: null, title: null });
+      const lookups = requests.filter((request) =>
+        /\/work-items\/i_(?!10\/)[^/]+\/$/u.test(request.path),
+      );
+      expect(lookups).toHaveLength(8);
+
+      // A relation list Plane does not answer leaves blockers unavailable, not empty.
+      relations = () => Response.json({ error: "Boom" }, { status: 500 });
+      const without = yield* api.getIssue({ ...target, key: "QM-10", blockers: true });
+      expect(without.key).toBe("QM-10");
+      expect("blockers" in without).toBe(false);
+    }),
+  );
+
   it.effect("reports Plane's rate limit with when to try again", () =>
     Effect.gen(function* () {
       const { tracker } = fakePlane({
