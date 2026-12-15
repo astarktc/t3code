@@ -744,6 +744,100 @@ describe("PlaneIssueTracker", () => {
     }),
   );
 
+  it.effect("opens a pending Intake entry read-only when its key has no work item (QM-550)", () =>
+    Effect.gen(function* () {
+      const entry = (sequence: number, status: number, name: string) => ({
+        id: `in_${sequence}`,
+        status,
+        issue: `i_${sequence}`,
+        created_at: "2026-12-14T09:00:00Z",
+        issue_detail: {
+          id: `i_${sequence}`,
+          name,
+          sequence_id: sequence,
+          priority: "medium",
+          description_html:
+            "<p>Show pending entries.</p><p><strong>Recommendation:</strong> accept.</p>",
+          created_at: "2026-12-14T09:00:00Z",
+          updated_at: "2026-12-14T10:00:00Z",
+          state: TRIAGE,
+          labels: [BUG.id],
+          assignees: [THEO.id],
+          created_by: JULIUS.id,
+        },
+      });
+      let members: () => unknown = () => [JULIUS, THEO];
+      let intake: () => unknown = () =>
+        page([entry(548, -1, "Declined idea"), entry(549, -2, "Pending idea")]);
+      const { tracker, requests } = fakePlane({
+        "GET /api/v1/users/me/": () => JULIUS,
+        [`GET ${WS}/projects/`]: () => page([QM]),
+        [`GET ${WS}/work-items/QM-438/`]: () => item(438),
+        [`GET ${WS}/projects/p_qm/work-items/i_438/comments/`]: () => page([]),
+        [`GET ${WS}/projects/p_qm/states/`]: () => page([STARTED]),
+        [`GET ${WS}/projects/p_qm/work-items/i_438/activities/`]: () => page([]),
+        [`GET ${WS}/projects/p_qm/intake-issues/`]: () => intake(),
+        [`GET ${WS}/projects/p_qm/labels/`]: () => page([BUG]),
+        [`GET ${WS}/members/`]: () => members(),
+        // Plane answers 404 by key for every Intake entry and for numbers nobody has.
+      });
+      const api = yield* tracker;
+
+      const pending = yield* api.getIssue({ ...target, key: "QM-549" });
+      expect(pending).toMatchObject({
+        key: "QM-549",
+        title: "Pending idea",
+        itemId: "i_549",
+        intakeStatus: "pending",
+        stateGroup: "triage",
+        state: { category: "open", name: "Pending in Intake" },
+        priority: "medium",
+        body: "Show pending entries.\n\n**Recommendation:** accept.",
+        url: "https://plane.acme.test/acme/projects/p_qm/intake?currentTab=open&inboxIssueId=i_549",
+        viewerPermissions: {
+          setState: false,
+          comment: false,
+          edit: false,
+          labels: false,
+          assignees: false,
+        },
+        states: [],
+        comments: [],
+        commentsUnavailable: true,
+        // The entry names labels and people by id; the kept metadata names them.
+        author: { login: "julius" },
+        assignees: [{ login: "theo" }],
+        labels: [{ name: "bug", color: "#ff0000" }],
+      });
+      expect(pending.unavailableFields).toBeUndefined();
+
+      // Declined, unknown and other-project keys stay missing, never pending.
+      for (const key of ["QM-548", "QM-999", "XX-1"]) {
+        const missing = yield* api.getIssue({ ...target, key }).pipe(Effect.flip);
+        expect(missing.reason).toBe("not-found");
+      }
+      // An ordinary work item never reads Intake.
+      requests.length = 0;
+      const ordinary = yield* api.getIssue({ ...target, key: "QM-438" });
+      expect(ordinary.intakeStatus).toBeUndefined();
+      expect(requests.some((request) => request.path.endsWith("/intake-issues/"))).toBe(false);
+
+      // An Intake read that fails for another reason says so instead of "missing".
+      intake = () => new Response("{}", { status: 429, headers: { "retry-after": "30" } });
+      const limited = yield* api.getIssue({ ...target, key: "QM-549" }).pipe(Effect.flip);
+      expect(limited.reason).toBe("rate-limited");
+
+      // Writes address work items only, so a pending entry takes none.
+      intake = () => page([entry(549, -2, "Pending idea")]);
+      requests.length = 0;
+      const refused = yield* api
+        .comment({ ...target, key: "QM-549", body: "hi" })
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("not-found");
+      expect(requests.every((request) => request.method === "GET")).toBe(true);
+    }),
+  );
+
   it.effect("reports Plane's rate limit with when to try again", () =>
     Effect.gen(function* () {
       const { tracker } = fakePlane({

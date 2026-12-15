@@ -7,6 +7,7 @@ import {
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { issueTakesWrites } from "@t3tools/contracts/fork/issueWork";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -207,7 +208,7 @@ const make = Effect.gen(function* () {
           displayKey: detail.displayKey,
           title: detail.title,
           state: detail.state,
-          writable: detail.writable,
+          writable: issueTakesWrites(detail),
           capabilities: detail.capabilities,
           states: detail.states,
           author: detail.author?.login ?? null,
