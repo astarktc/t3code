@@ -10,18 +10,19 @@ import * as NodePath from "node:path";
 
 const file = NodePath.join(NodeOS.homedir(), ".t3", "userdata", "settings.json");
 
-// Pickers show the budget router's auto models only (QM-306): each picks its backend
-// per request, so the physical anthropic/*, openai/* and cortex*/* rows are hidden.
-// Hidden ids stay addressable by name.
+// Pickers show the budget router's auto models (QM-306): each picks its backend per request,
+// so the physical anthropic/*, openai/* and cortex*/* rows are hidden. The one exception is
+// the built-in Sonnet 5.5 that text generation runs on, which replaces auto Sonnet in the
+// picker (operator, 2026-12-15). Hidden ids stay addressable by name.
 const favorites = [
   "auto/opus-5-5",
-  "auto/sonnet-5-5",
   "auto/haiku-5-5",
   "auto/fable-5-2",
   "auto/gpt-6.3-astra",
   "auto/gpt-6.2-sol",
   "auto/gpt-6.1-terra",
   "auto/gpt-6-luna",
+  "anthropic/claude-sonnet-5-5",
 ];
 const visible = favorites;
 
@@ -180,11 +181,13 @@ settings.providerModelPreferences = {
 };
 // Text generation runs Pi with --no-extensions (upstream textGeneration.ts), where the
 // extension-registered auto/* and cortex*/* models do not exist, so it takes a built-in
-// model (QM-325). While the OpenAI limit is exhausted, titles keep the raw first prompt.
+// model (QM-325): Sonnet 5.5 on the Anthropic subscription at medium thinking (operator,
+// 2026-12-15). While that limit is exhausted, titles keep the raw first prompt.
+const textGenerationModel = "anthropic/claude-sonnet-5-5";
 settings.textGenerationModelSelection = {
   instanceId: "pi",
-  model: "openai/gpt-6-luna",
-  options: [{ id: "thinking", value: "high" }],
+  model: textGenerationModel,
+  options: [{ id: "thinking", value: "medium" }],
 };
 // New threads start on auto Opus 5.5 (operator, 2026-11-02); the thinking level the
 // host already had is kept, else high.
@@ -231,5 +234,5 @@ settings.promptSuggestionsEnabled = false;
 
 NodeFS.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
 console.log(
-  `${NodeOS.hostname()}: favorites=${favorites.length} visible=${visible.length} hidden=${hidden.length} textgen=openai/gpt-6-luna default=auto/opus-5-5 piUsage=allowed retention=unlimited worktreeCleanup=on threadGroups=on promptSuggestions=off`,
+  `${NodeOS.hostname()}: favorites=${favorites.length} visible=${visible.length} hidden=${hidden.length} textgen=${textGenerationModel} default=auto/opus-5-5 piUsage=allowed retention=unlimited worktreeCleanup=on threadGroups=on promptSuggestions=off`,
 );

@@ -712,13 +712,16 @@ session is exempt, because it re-bootstraps at every launch. Listing links (Sett
 `node fork-infra/model-prefs.mjs` writes the canonical model preferences (favourites in order,
 visible-only rows, hidden ids, the new-thread default and the text-generation model) into the
 host's `~/.t3/userdata/settings.json`; the server watches the file, so no restart. It is
-idempotent and keeps every other key. The set is the same on all four hosts. Only the budget
-router's `auto/*` models are visible, and new threads start on `auto/opus-5-5`. Each auto
-model picks subscription or Cortex per request (QM-306). Text generation runs on the built-in
-`openai/gpt-6-luna`: T3 starts text-generation Pi with `--no-extensions`, where the
-extension-registered `auto/*` and `cortex*/*` models do not exist, and a failed title silently
-keeps the raw first prompt (QM-325). The physical `anthropic/*`, `openai/*` and `cortex*/*` rows
-are hidden but still addressable by name. It also sets the `pi` instance's `usageAccess` to
+idempotent and keeps every other key. The set is the same on all four hosts. The visible rows
+are the budget router's `auto/*` models plus the built-in `anthropic/claude-sonnet-5-5`, which
+stands in for `auto/sonnet-5-5`, and new threads start on `auto/opus-5-5`. Each auto model
+picks subscription or Cortex per request (QM-306). Text generation runs on
+`anthropic/claude-sonnet-5-5` at medium thinking: T3 starts text-generation Pi with
+`--no-extensions`, where the extension-registered `auto/*` and `cortex*/*` models do not exist,
+so its picker lists only built-in models, and a failed title silently keeps the raw first
+prompt (QM-325). The other physical `anthropic/*`, `openai/*` and `cortex*/*` rows are hidden
+but still addressable by name. The hidden list is written by hand, so a model new to Pi's
+catalog shows in the pickers until it is added there. It also sets the `pi` instance's `usageAccess` to
 `allowed`, so Usage reads Pi's history without asking on each host (upstream #43948; Group by:
 Model needs it), and sets `usageHistoryRetentionDays` to `"unlimited"`, so the 13 Mo period
 reads a year of history (upstream reads only the last 92 days by default). It turns on
