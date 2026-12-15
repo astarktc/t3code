@@ -13,7 +13,7 @@ import type {
   IssueState,
   IssueViewerPermissions,
   StandaloneIssueTrackerDescriptor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/issue";
 import type {
   IssueTrackerError,
   StandaloneIssueTrackerApi,
@@ -244,11 +244,23 @@ function planeSearchMatches(query: string, identifier: string, item: PlaneApi.Pl
  * slice knows when every hit is listed.
  */
 const SEARCH_CURSOR = /^(.*)~(\d+)$/su;
+/**
+ * A slice that filled part-way through a page carries on from that page's next row, written
+ * `<Plane's cursor>@<row>` before any search count (QM-572).
+ */
+const ROW_CURSOR = /^(.*)@(\d+)$/su;
 function readCursor(cursor: string | undefined) {
   const match = cursor === undefined ? null : SEARCH_CURSOR.exec(cursor);
-  return match === null
-    ? { plane: cursor, listed: 0 }
-    : { plane: match[1]!, listed: Number(match[2]) };
+  const { plane, listed } =
+    match === null ? { plane: cursor, listed: 0 } : { plane: match[1]!, listed: Number(match[2]) };
+  const row = plane === undefined ? null : ROW_CURSOR.exec(plane);
+  if (row === null) return { plane, listed, skip: 0 };
+  const skip = Number(row[2]);
+  return {
+    plane: row[1]!.length === 0 ? undefined : row[1]!,
+    listed,
+    skip: Number.isSafeInteger(skip) ? skip : 0,
+  };
 }
 
 /** An Intake listing's cursor: Plane's page cursor, then the row of that page to carry on from. */
@@ -738,8 +750,13 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         const items: PlaneApi.PlaneListedWorkItem[] = [];
         const from = readCursor(input.cursor);
         let cursor = from.plane;
-        // Hits on the pages read so far, this slice's and the earlier ones', kept or not.
+        let skip = from.skip;
+        // Hits on the rows read so far, this slice's and the earlier ones', kept or not.
         let listed = from.listed;
+        const counted = (rows: ReadonlyArray<PlaneApi.PlaneListedWorkItem>) =>
+          complete ? rows.filter((item) => hits.has(item.id)).length : 0;
+        const wanted = (item: PlaneApi.PlaneListedWorkItem) => found(item) && keeps(item);
+        let resume: string | null = null;
         for (let page = 0; page < (filtered ? FILTERED_PAGES : 1); page += 1) {
           const read = yield* plane.listWorkItems({
             projectId: project.id,
@@ -747,8 +764,19 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
             orderBy,
             cursor,
           });
-          if (complete) listed += read.items.filter((item) => hits.has(item.id)).length;
-          items.push(...read.items.filter((item) => found(item) && keeps(item)));
+          const rows = read.items;
+          let row = skip;
+          for (; row < rows.length && items.length < input.limit; row += 1) {
+            if (wanted(rows[row]!)) items.push(rows[row]!);
+          }
+          // Full with matches left on this page: the next slice starts at the next row.
+          if (rows.slice(row).some(wanted)) {
+            listed += counted(rows.slice(skip, row));
+            resume = `${cursor ?? ""}@${row}${complete ? `~${listed}` : ""}`;
+            break;
+          }
+          listed += counted(rows.slice(skip));
+          skip = 0;
           // Once every hit has been listed, later pages hold no more.
           cursor = complete && listed >= hits.size ? undefined : (read.nextCursor ?? undefined);
           if (cursor === undefined || items.length >= input.limit) break;
@@ -756,7 +784,8 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         const identifiers = yield* projectIdentifiers(project, items);
         return {
           items: items.map((item) => toSummary(item, project.identifier, site, identifiers)),
-          nextCursor: cursor === undefined ? null : complete ? `${cursor}~${listed}` : cursor,
+          nextCursor:
+            resume ?? (cursor === undefined ? null : complete ? `${cursor}~${listed}` : cursor),
         };
       }),
 
