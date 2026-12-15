@@ -35,6 +35,21 @@ export const IssueParentRef = Schema.Struct({
 });
 export type IssueParentRef = typeof IssueParentRef.Type;
 
+/** Another issue a relation names; key and title stay null where they could not be read. */
+export const IssueRelationRef = Schema.Struct({
+  itemId: TrimmedNonEmptyString,
+  key: Schema.NullOr(TrimmedNonEmptyString),
+  title: Schema.NullOr(TrimmedNonEmptyString),
+  stateGroup: Schema.optionalKey(IssueStateGroup),
+});
+export type IssueRelationRef = typeof IssueRelationRef.Type;
+
+export const IssueBlockers = Schema.Struct({
+  blockedBy: Schema.Array(IssueRelationRef),
+  blocking: Schema.Array(IssueRelationRef),
+});
+export type IssueBlockers = typeof IssueBlockers.Type;
+
 export const FORK_ISSUE_SUMMARY_FIELDS = {
   /** The tracker's own id, unchanged by renames; identity is tracker, host, scope and this. */
   itemId: Schema.optionalKey(TrimmedNonEmptyString),
@@ -49,6 +64,13 @@ export const FORK_ISSUE_SUMMARY_FIELDS = {
    * entries are ordinary work items and never carry it.
    */
   intakeStatus: Schema.optionalKey(Schema.Literals(["pending"])),
+  /** Read only for a detail that asks for them (`IssueDetailInput.blockers`). */
+  blockers: Schema.optionalKey(IssueBlockers),
+};
+
+export const FORK_ISSUE_DETAIL_INPUT_FIELDS = {
+  /** Also read what blocks the issue and what it blocks: extra tracker reads, so opt-in. */
+  blockers: Schema.optionalKey(Schema.Boolean),
 };
 
 export const FORK_ISSUE_LIST_INPUT_FIELDS = {
