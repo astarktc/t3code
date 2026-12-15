@@ -274,6 +274,7 @@
     "./pull-request-list-merge": "./src/pullRequestListMerge.ts",
     "./issue-presentation": "./src/issuePresentation.ts",
     "./issue-list": "./src/issueList.ts",
+    "./fork/issueWorkPicture": "./src/fork/issueWorkPicture.ts",
     "./pull-request-query": "./src/pullRequestQuery.ts",
     "./pull-request-list": "./src/pullRequestList.ts",
     "./model-traits": "./src/modelTraits.ts",

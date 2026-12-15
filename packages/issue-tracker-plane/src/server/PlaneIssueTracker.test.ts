@@ -338,7 +338,7 @@ describe("PlaneIssueTracker", () => {
         [`GET ${WS}/projects/`]: () => page([QM]),
         [`GET ${WS}/projects/p_qm/work-items/`]: ({ query }) => {
           orders.push(query.get("order_by"));
-          expect(query.get("expand")).toBe("state,labels,assignees,created_by");
+          expect(query.get("expand")).toBe("state,labels,assignees,created_by,parent");
           expect(query.get("fields")).not.toContain("description_html");
           return pages[query.get("cursor") ?? ""];
         },
@@ -594,6 +594,153 @@ describe("PlaneIssueTracker", () => {
         "Done",
         "Cancelled",
       ]);
+    }),
+  );
+
+  it.effect("reads ids, parents, priority, calendar dates and state groups from the page", () =>
+    Effect.gen(function* () {
+      const AI = { id: "p_ai", identifier: "AI", name: "Life admin" };
+      const parent = (id: string, sequence: number, projectId = QM.id) => ({
+        id,
+        sequence_id: sequence,
+        project_id: projectId,
+      });
+      const listed = [
+        item(10, {
+          parent: parent("i_5", 5),
+          priority: "high",
+          start_date: null,
+          target_date: "2026-12-20",
+          labels: [BUG],
+        }),
+        item(11, { parent: null, priority: "none", target_date: null, state: DONE }),
+        item(12, { parent: parent("i_ai3", 3, AI.id), priority: "urgent", state: TRIAGE }),
+        // A parent in a project this account cannot see keeps its id and loses its key.
+        item(13, { parent: parent("i_hidden", 8, "p_hidden") }),
+        // A Plane without the parent expansion answers the id alone.
+        item(14, { parent: "i_99" }),
+        // Older Plane expands no parent to an object of nulls.
+        item(15, { parent: { id: null, sequence_id: null, project_id: null } }),
+        // Unexpanded labels, an unknown priority and a timestamp are not guessed at.
+        item(16, {
+          labels: ["l_bug"],
+          created_by: "u_julius",
+          priority: "p1",
+          target_date: "2026-12-20T00:00:00Z",
+        }),
+      ];
+      const { tracker, requests } = fakePlane({
+        "GET /api/v1/users/me/": () => JULIUS,
+        [`GET ${WS}/projects/`]: () => page([QM, AI]),
+        [`GET ${WS}/projects/p_qm/work-items/`]: ({ query }) => {
+          expect(query.get("fields")?.split(",")).toEqual(
+            expect.arrayContaining(["parent", "priority", "start_date", "target_date"]),
+          );
+          return page(listed);
+        },
+        [`GET ${WS}/work-items/QM-10/`]: () => listed[0],
+        [`GET ${WS}/projects/p_qm/work-items/i_10/comments/`]: () => page([]),
+        [`GET ${WS}/projects/p_qm/states/`]: () => page([STARTED]),
+        [`GET ${WS}/projects/p_qm/work-items/i_10/activities/`]: () => page([]),
+      });
+      const api = yield* tracker;
+      const { items } = yield* api.listIssues({ ...listInput, limit: 100 });
+      const picture = items.map(
+        ({
+          key,
+          itemId,
+          parent,
+          priority,
+          stateGroup,
+          startDate,
+          targetDate,
+          unavailableFields,
+        }) => ({
+          key,
+          itemId,
+          parent,
+          priority,
+          stateGroup,
+          startDate,
+          targetDate,
+          unavailableFields,
+        }),
+      );
+      const none = {
+        priority: undefined,
+        startDate: undefined,
+        targetDate: undefined,
+        unavailableFields: undefined,
+      };
+      expect(picture).toEqual([
+        {
+          ...none,
+          key: "QM-10",
+          itemId: "i_10",
+          parent: { itemId: "i_5", key: "QM-5" },
+          priority: "high",
+          stateGroup: "started",
+          startDate: null,
+          targetDate: "2026-12-20",
+        },
+        {
+          ...none,
+          key: "QM-11",
+          itemId: "i_11",
+          parent: null,
+          priority: "none",
+          stateGroup: "completed",
+          targetDate: null,
+        },
+        {
+          ...none,
+          key: "QM-12",
+          itemId: "i_12",
+          parent: { itemId: "i_ai3", key: "AI-3" },
+          priority: "urgent",
+          stateGroup: "triage",
+        },
+        {
+          ...none,
+          key: "QM-13",
+          itemId: "i_13",
+          parent: { itemId: "i_hidden", key: null },
+          stateGroup: "started",
+        },
+        {
+          ...none,
+          key: "QM-14",
+          itemId: "i_14",
+          parent: { itemId: "i_99", key: null },
+          stateGroup: "started",
+        },
+        { ...none, key: "QM-15", itemId: "i_15", parent: null, stateGroup: "started" },
+        {
+          ...none,
+          key: "QM-16",
+          itemId: "i_16",
+          parent: undefined,
+          stateGroup: "started",
+          unavailableFields: ["labels", "author"],
+        },
+      ]);
+      // A summary without a field leaves it out rather than sending undefined.
+      expect("parent" in items[6]!).toBe(false);
+      // One page and the kept project list: no read per item, per parent or per project.
+      expect(requests.map((request) => request.path)).toEqual([
+        `${WS}/projects/`,
+        `${WS}/projects/p_qm/work-items/`,
+      ]);
+
+      const detail = yield* api.getIssue({ ...target, key: "QM-10" });
+      expect(detail).toMatchObject({
+        itemId: "i_10",
+        parent: { itemId: "i_5", key: "QM-5" },
+        priority: "high",
+        stateGroup: "started",
+        startDate: null,
+        targetDate: "2026-12-20",
+      });
     }),
   );
 
