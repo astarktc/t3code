@@ -42,7 +42,7 @@ const summary = (key: string): TrackerIssueSummary => ({
   commentCount: 0,
 });
 
-function planeTracker(listed: string[]): StandaloneIssueTrackerApi {
+function planeTracker(listed: string[], intake = true): StandaloneIssueTrackerApi {
   const unexpected = () => Effect.die(new Error("not part of a listing"));
   return {
     kind: PLANE,
@@ -64,6 +64,18 @@ function planeTracker(listed: string[]): StandaloneIssueTrackerApi {
         listed.push(input.scope);
         return { items: [summary(`${input.scope}-1`)], nextCursor: null };
       }),
+    ...(intake
+      ? {
+          listIntake: (input: { readonly scope: string }) =>
+            Effect.sync(() => {
+              listed.push(`intake ${input.scope}`);
+              return {
+                items: [{ ...summary(`${input.scope}-2`), intakeStatus: "pending" as const }],
+                nextCursor: null,
+              };
+            }),
+        }
+      : {}),
     getIssue: unexpected,
     getComments: unexpected,
     comment: unexpected,
@@ -198,10 +210,38 @@ describe("IssueService listing scopes (QM-564)", () => {
       expect(foreign.entries).toEqual([]);
       expect(foreign.scopes).toEqual([]);
 
+      // Intake lists entries instead of work items, through the same bound scopes.
+      listed.length = 0;
+      const intake = yield* service.list({
+        state: "open",
+        projectId: qm,
+        scopes: ["QM"],
+        intake: "pending",
+      });
+      expect(listed).toEqual(["intake QM"]);
+      expect(intake.entries).toEqual([
+        expect.objectContaining({ key: "QM-2", scope: "QM", intakeStatus: "pending" }),
+      ]);
+
       // Across projects it still narrows to bound scopes only.
       listed.length = 0;
       yield* service.list({ state: "all", scopes: ["LAB", "WORK"] });
       expect(listed.toSorted()).toEqual(["LAB", "WORK"]);
+    }),
+  );
+
+  it.effect("leaves out the scopes of a tracker with no Intake", () =>
+    Effect.gen(function* () {
+      const listed: string[] = [];
+      const service = yield* makeService({
+        projects: [shell("qm")],
+        tracker: planeTracker(listed, false),
+        bindings: { qm: { tracker: PLANE, scope: "QM" } },
+      });
+      const result = yield* service.list({ state: "open", intake: "pending" });
+      expect(listed).toEqual([]);
+      expect(result.entries).toEqual([]);
+      expect(result.scopes).toEqual([]);
     }),
   );
 });
