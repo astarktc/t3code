@@ -17,6 +17,7 @@ import {
   PullRequestReactionContent,
   PullRequestState,
 } from "./pullRequest.ts";
+import { FORK_ISSUE_LIST_INPUT_FIELDS, FORK_ISSUE_SUMMARY_FIELDS } from "./fork/issueWork.ts";
 
 /**
  * Which tracker an issue lives in. Git hosts reuse their `SourceControlProviderKind` spelling
@@ -132,6 +133,7 @@ export const IssueSummary = Schema.Struct({
   assignees: Schema.Array(IssueActor),
   labels: Schema.Array(IssueLabel),
   commentCount: NonNegativeInt,
+  ...FORK_ISSUE_SUMMARY_FIELDS,
 });
 export type IssueSummary = typeof IssueSummary.Type;
 
@@ -347,6 +349,7 @@ export const IssueListInput = Schema.Struct({
   assignee: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(320))),
   /** Absent means `updated`. */
   sort: Schema.optional(IssueListSort),
+  ...FORK_ISSUE_LIST_INPUT_FIELDS,
 });
 export type IssueListInput = typeof IssueListInput.Type;
 
