@@ -53,6 +53,11 @@ export const FORK_ISSUE_SUMMARY_FIELDS = {
 
 export const FORK_ISSUE_LIST_INPUT_FIELDS = {
   /**
+   * Lists the tracker's pending Intake entries instead of its work items, read-only. Scopes of a
+   * tracker without an Intake are left out.
+   */
+  intake: Schema.optionalKey(Schema.Literals(["pending"])),
+  /**
    * Reads only these of the scopes the listing would read anyway, compared case aside. Never
    * adds a scope: one no binding reads is left out, not read.
    */
