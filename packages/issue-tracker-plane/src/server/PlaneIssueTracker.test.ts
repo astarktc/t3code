@@ -838,6 +838,120 @@ describe("PlaneIssueTracker", () => {
     }),
   );
 
+  it.effect("lists pending Intake entries alone, read from Plane's every-status pages", () =>
+    Effect.gen(function* () {
+      const entry = (sequence: number, status: number, name = `Idea ${sequence}`) => ({
+        id: `in_${sequence}`,
+        status,
+        issue: `i_${sequence}`,
+        created_at: "2026-12-14T09:00:00Z",
+        issue_detail: {
+          id: `i_${sequence}`,
+          name,
+          sequence_id: sequence,
+          priority: "high",
+          created_at: "2026-12-14T09:00:00Z",
+          updated_at: "2026-12-14T10:00:00Z",
+        },
+      });
+      const pages: Record<string, unknown> = {
+        "": page(
+          [
+            entry(9, -1),
+            {
+              ...entry(8, -2, "Tracker detail"),
+              issue_detail: {
+                ...entry(8, -2, "Tracker detail").issue_detail,
+                labels: [BUG.id],
+                assignees: [THEO.id],
+                created_by: JULIUS.id,
+              },
+            },
+            entry(7, 1),
+          ],
+          "100:1:0",
+        ),
+        "100:1:0": page(
+          [
+            entry(6, 0),
+            entry(5, 2),
+            entry(4, -2, "Intake list"),
+            // Plane says outright that nobody is named here, unlike entry 4, which omits it.
+            {
+              ...entry(3, -2, "Third"),
+              issue_detail: {
+                ...entry(3, -2, "Third").issue_detail,
+                labels: [],
+                assignees: [],
+                created_by: null,
+              },
+            },
+          ],
+          null,
+        ),
+      };
+      const { tracker, requests } = fakePlane({
+        [`GET ${WS}/projects/`]: () => page([QM]),
+        [`GET ${WS}/projects/p_qm/intake-issues/`]: ({ query }) => pages[query.get("cursor") ?? ""],
+        [`GET ${WS}/projects/p_qm/labels/`]: () => page([BUG]),
+        // People Plane will not list stay unavailable rather than shown as nobody.
+        [`GET ${WS}/members/`]: () => Response.json({ error: "Boom" }, { status: 500 }),
+      });
+      const api = (yield* tracker) as StandaloneIssueTrackerApi &
+        Required<Pick<StandaloneIssueTrackerApi, "listIntake">>;
+      const all = yield* api.listIntake(listInput);
+      expect(all.nextCursor).toBeNull();
+      expect(all.items).toEqual([
+        expect.objectContaining({
+          key: "QM-8",
+          title: "Tracker detail",
+          itemId: "i_8",
+          intakeStatus: "pending",
+          stateGroup: "triage",
+          priority: "high",
+          state: { category: "open", name: "Pending in Intake" },
+          url: "https://plane.acme.test/acme/projects/p_qm/intake?currentTab=open&inboxIssueId=i_8",
+          labels: [{ name: "bug", color: "#ff0000" }],
+          assignees: [],
+          author: null,
+          unavailableFields: ["author", "assignees"],
+        }),
+        expect.objectContaining({
+          key: "QM-4",
+          intakeStatus: "pending",
+          unavailableFields: ["author", "assignees", "labels"],
+        }),
+        expect.objectContaining({ key: "QM-3", author: null, labels: [], assignees: [] }),
+      ]);
+      expect(all.items[2]?.unavailableFields).toBeUndefined();
+
+      // A full slice stops where it is and hands back where to carry on.
+      const first = yield* api.listIntake({ ...listInput, limit: 1 });
+      expect(first).toMatchObject({ items: [{ key: "QM-8" }], nextCursor: "100:1:0" });
+      const second = yield* api.listIntake({ ...listInput, limit: 1, cursor: first.nextCursor! });
+      // Two entries on one page: the slice stops after the first and resumes at the next row.
+      expect(second).toMatchObject({ items: [{ key: "QM-4" }], nextCursor: "100:1:0#3" });
+      const third = yield* api.listIntake({ ...listInput, limit: 1, cursor: second.nextCursor! });
+      expect(third).toMatchObject({ items: [{ key: "QM-3" }], nextCursor: null });
+      expect(third.items).toHaveLength(1);
+      // A row the cursor cannot name starts the page from its top rather than failing.
+      const odd = yield* api.listIntake({ ...listInput, limit: 1, cursor: "100:1:0#-1" });
+      expect(odd).toMatchObject({ items: [{ key: "QM-4" }], nextCursor: "100:1:0#3" });
+
+      const found = yield* api.listIntake({ ...listInput, query: "intake" });
+      expect(found.items.map((item) => item.key)).toEqual(["QM-4"]);
+
+      requests.length = 0;
+      expect(yield* api.listIntake({ ...listInput, state: "closed" })).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+      const narrowed = yield* api.listIntake({ ...listInput, labels: ["bug"] }).pipe(Effect.flip);
+      expect(narrowed.reason).toBe("failed");
+      expect(requests).toEqual([]);
+    }),
+  );
+
   it.effect("reports Plane's rate limit with when to try again", () =>
     Effect.gen(function* () {
       const { tracker } = fakePlane({
