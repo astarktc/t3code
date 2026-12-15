@@ -376,6 +376,72 @@ describe("PlaneIssueTracker", () => {
     }),
   );
 
+  it.effect("hands out at most `limit` rows per slice, each match once, in every scope", () =>
+    Effect.gen(function* () {
+      const AI = { id: "p_ai", identifier: "AI", name: "Life admin" };
+      const closed = { state: DONE, completed_at: "2026-12-02T00:00:00Z" };
+      const inAi = (sequence: number, fields: Record<string, unknown> = {}) => ({
+        ...item(sequence, fields),
+        id: `a_${sequence}`,
+        project: AI.id,
+      });
+      const pages: Record<string, Record<string, unknown>> = {
+        [QM.id]: {
+          "": page([item(9), item(8, closed), item(7), item(6)], "100:1:0"),
+          "100:1:0": page([item(5, closed), item(4, closed)], "100:2:0"),
+          "100:2:0": page([item(3), item(2, closed), item(1)], null),
+        },
+        [AI.id]: {
+          "": page([inAi(3, closed), inAi(2), inAi(1)], null),
+        },
+      };
+      const { tracker, requests } = fakePlane({
+        [`GET ${WS}/projects/`]: () => page([QM, AI]),
+        [`GET ${WS}/projects/p_qm/work-items/`]: ({ query }) =>
+          pages[QM.id]![query.get("cursor") ?? ""],
+        [`GET ${WS}/projects/p_ai/work-items/`]: ({ query }) =>
+          pages[AI.id]![query.get("cursor") ?? ""],
+        [`GET ${WS}/work-items/search/`]: () => ({
+          issues: [{ id: "i_9" }, { id: "i_6" }, { id: "i_3" }],
+        }),
+      });
+      const api = yield* tracker;
+      const drain = Effect.fn(function* (
+        input: Partial<Parameters<typeof api.listIssues>[0]> & { readonly state: "open" },
+      ) {
+        const slices: string[][] = [];
+        let cursor: string | undefined;
+        do {
+          const read = yield* api.listIssues({ ...listInput, ...input, limit: 1, cursor });
+          slices.push(read.items.map((entry) => entry.key));
+          cursor = read.nextCursor ?? undefined;
+        } while (cursor !== undefined && slices.length < 20);
+        return slices;
+      });
+
+      const open = yield* drain({ state: "open" });
+      expect(open).toEqual([["QM-9"], ["QM-7"], ["QM-6"], ["QM-3"], ["QM-1"]]);
+      expect(yield* drain({ state: "open", scope: "AI" })).toEqual([["AI-2"], ["AI-1"]]);
+      // Resuming within a page asks Plane for that page again, not the next one.
+      const cursors = requests
+        .filter((request) => request.path.endsWith("/p_qm/work-items/"))
+        .map((request) => request.query.get("cursor"));
+      expect(cursors).toEqual([null, null, null, "100:1:0", "100:2:0", "100:2:0"]);
+
+      // Through Plane's search: the hit count travels with the row, so the slice ends with the
+      // last hit instead of reading the hitless page Plane says comes after it.
+      pages[QM.id]!["100:2:0"] = page([item(3), item(2, closed), item(1)], "100:3:0");
+      pages[QM.id]!["100:3:0"] = Response.json({ error: "not to be read" }, { status: 500 });
+      requests.length = 0;
+      expect(yield* drain({ state: "open", query: "item" })).toEqual([
+        ["QM-9"],
+        ["QM-6"],
+        ["QM-3"],
+      ]);
+      expect(requests.some((request) => request.query.get("cursor") === "100:3:0")).toBe(false);
+    }),
+  );
+
   it.effect(
     "narrows a listing by Plane's own search, reading pages until every hit is listed",
     () =>
