@@ -161,6 +161,31 @@ const ActivityValue = projection({
   new_value: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+/**
+ * One Intake entry and the work item it proposes (`IntakeIssueSerializer`). Status codes on CE:
+ * -2 pending, -1 declined, 0 snoozed, 1 accepted, 2 duplicate.
+ */
+const IntakeEntry = Schema.Struct({
+  id: Schema.String,
+  status: Schema.Number,
+  issue: Schema.String,
+  created_at: Schema.optional(Schema.NullOr(Schema.String)),
+  issue_detail: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    sequence_id: Schema.Number,
+    description_html: Schema.optional(Schema.NullOr(Schema.String)),
+    priority: Schema.optional(Schema.NullOr(Schema.String)),
+    created_at: Schema.optional(Schema.NullOr(Schema.String)),
+    updated_at: Schema.optional(Schema.NullOr(Schema.String)),
+    // Ids: the Intake list expands neither labels nor people.
+    labels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    assignees: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+    created_by: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+});
+export type PlaneIntakeEntry = typeof IntakeEntry.Type;
+
 /** Plane's work-item search answers names and ids alone, never a page. */
 const SearchHits = Schema.Struct({
   issues: Schema.Array(Schema.Struct({ id: Schema.String })),
@@ -341,6 +366,11 @@ export class PlaneApi extends Context.Service<
     readonly states: (
       projectId: string,
     ) => Effect.Effect<ReadonlyArray<PlaneState>, IssueTrackerError>;
+    /** Every status: Plane's list ignores a status filter. Never kept, since triage moves it. */
+    readonly intakeEntries: (input: {
+      readonly projectId: string;
+      readonly cursor?: string | undefined;
+    }) => Effect.Effect<PlanePage<PlaneIntakeEntry>, IssueTrackerError>;
     readonly labels: (
       projectId: string,
     ) => Effect.Effect<
@@ -673,6 +703,13 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const intakeEntries: PlaneApi["Service"]["intakeEntries"] = (input) =>
+    send("intakeEntries", Page(IntakeEntry), {
+      method: "GET",
+      path: `projects/${encodeURIComponent(input.projectId)}/intake-issues/`,
+      query: { per_page: PAGE, cursor: input.cursor },
+    }).pipe(Effect.map(toPage));
+
   const labels: PlaneApi["Service"]["labels"] = (projectId) =>
     Effect.flatMap(storedSite("labels"), (site) =>
       keep(
@@ -728,6 +765,7 @@ export const make = Effect.gen(function* () {
     activityValue,
     searchWorkItems,
     states,
+    intakeEntries,
     labels,
     members,
     createWorkItem,
