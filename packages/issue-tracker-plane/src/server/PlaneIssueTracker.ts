@@ -15,9 +15,12 @@ import type {
   StandaloneIssueTrackerDescriptor,
 } from "@t3tools/contracts";
 import type {
+  IssueTrackerError,
   StandaloneIssueTrackerApi,
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
+import { IssuePriority, type IssueUnavailableField } from "@t3tools/contracts/fork/issueWork";
+import * as Schema from "effect/Schema";
 
 import {
   PLANE_HOST,
@@ -69,6 +72,18 @@ const EVERYTHING: IssueViewerPermissions = {
   assignees: true,
 };
 
+/** A pending Intake entry is read-only here: triage stays in Plane and in the Plane tools. */
+const NOTHING: IssueViewerPermissions = {
+  setState: false,
+  comment: false,
+  edit: false,
+  labels: false,
+  assignees: false,
+};
+const INTAKE_PENDING = -2;
+/** Intake pages a key lookup reads before saying it could not finish. */
+const INTAKE_PAGES = 5;
+
 const COMMENTS_PAGE = 50;
 /** The newest changes a work item shows beside its comments. */
 const ACTIVITIES_PAGE = 100;
@@ -84,6 +99,13 @@ const FILTERED_PAGES = 3;
 const PAGE = 100;
 const CLOSED_GROUPS = new Set(["completed", "cancelled"]);
 const GROUP_ORDER = ["backlog", "unstarted", "started", "completed", "cancelled"];
+
+const isPriority = Schema.is(IssuePriority);
+
+interface IntakeNames {
+  readonly labels: ReadonlyMap<string, PlaneApi.PlaneLabel> | null;
+  readonly people: ReadonlyMap<string, PlaneApi.PlaneUser> | null;
+}
 
 type Expanded<A> = A | string | null | undefined;
 const expanded = <A extends object>(value: Expanded<A>): A | null =>
@@ -417,6 +439,134 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       };
     });
 
+    /** A pending Intake entry as a listing row: a proposal, never a workflow item. */
+    function intakeSummary(
+      entry: PlaneApi.PlaneIntakeEntry,
+      project: PlaneApi.PlaneProject,
+      site: PlaneApi.PlaneSite,
+      names: IntakeNames,
+    ): TrackerIssueSummary {
+      const issue = entry.issue_detail;
+      const key = `${project.identifier}-${issue.sequence_id}`;
+      const submitted = issue.created_at ?? entry.created_at ?? "";
+      const priority = issue.priority ?? undefined;
+      const unavailable: IssueUnavailableField[] = [];
+      /** Ids named from the kept metadata; one it does not hold makes the field unavailable. */
+      const resolve = <A>(
+        field: IssueUnavailableField,
+        ids: ReadonlyArray<string> | null | undefined,
+        known: ReadonlyMap<string, A> | null,
+      ): A[] => {
+        const found = (ids ?? []).flatMap((id) => {
+          const value = known?.get(id);
+          return value === undefined ? [] : [value];
+        });
+        if (ids == null || found.length < ids.length) unavailable.push(field);
+        return found;
+      };
+      // Explicit null is nobody; an omitted author is one Plane did not say.
+      const [author] =
+        issue.created_by === null
+          ? []
+          : resolve(
+              "author",
+              issue.created_by === undefined ? undefined : [issue.created_by],
+              names.people,
+            );
+      const assignees = resolve("assignees", issue.assignees, names.people);
+      const labels = resolve("labels", issue.labels, names.labels);
+      return {
+        key,
+        displayKey: key,
+        title: issue.name.trim() || key,
+        url: `${site.origin}/${encodeURIComponent(site.slug)}/projects/${encodeURIComponent(project.id)}/intake?currentTab=open&inboxIssueId=${encodeURIComponent(entry.issue)}`,
+        author: author === undefined ? null : toActor(author),
+        state: { category: "open", name: "Pending in Intake" },
+        createdAt: submitted,
+        updatedAt: issue.updated_at ?? submitted,
+        closedAt: null,
+        assignees: assignees.map(toActor),
+        labels: labels.flatMap((label) =>
+          label.name.trim() ? [{ name: label.name, color: label.color ?? null }] : [],
+        ),
+        commentCount: 0,
+        itemId: issue.id,
+        stateGroup: "triage",
+        intakeStatus: "pending",
+        ...(priority !== undefined && isPriority(priority) ? { priority } : {}),
+        ...(unavailable.length === 0 ? {} : { unavailableFields: unavailable }),
+      };
+    }
+
+    /**
+     * The labels and people Intake entries name by id, from the metadata kept for them (read at
+     * most every few minutes); a read that fails leaves those fields unavailable.
+     */
+    const intakeNames = Effect.fn("PlaneIssueTracker.intakeNames")(function* (
+      projectId: string,
+      entries: ReadonlyArray<PlaneApi.PlaneIntakeEntry>,
+    ) {
+      const issues = entries.map((entry) => entry.issue_detail);
+      const wantsLabels = issues.some((issue) => (issue.labels?.length ?? 0) > 0);
+      const wantsPeople = issues.some(
+        (issue) => (issue.assignees?.length ?? 0) > 0 || issue.created_by != null,
+      );
+      const [labels, people] = yield* Effect.all(
+        [
+          wantsLabels
+            ? plane.labels(projectId).pipe(
+                Effect.map((read): IntakeNames["labels"] => new Map(read.labels.map((l) => [l.id, l]))),
+                Effect.orElseSucceed(() => null),
+              )
+            : Effect.succeed(new Map()),
+          wantsPeople
+            ? plane.members.pipe(
+                Effect.map((members): IntakeNames["people"] => new Map(members.map((m) => [m.id, m]))),
+                Effect.orElseSucceed(() => null),
+              )
+            : Effect.succeed(new Map()),
+        ],
+        { concurrency: 2 },
+      );
+      return { labels, people } satisfies IntakeNames;
+    });
+
+    const isPending = (entry: PlaneApi.PlaneIntakeEntry) => entry.status === INTAKE_PENDING;
+
+    /**
+     * The pending Intake entry a key names, for a key Plane's work-item lookup reports missing
+     * (QM-550): a pending entry already has its number but is no work item until accepted. Only
+     * a pending entry of a project this account can see counts; anything else stays missing, and
+     * an Intake read that fails for another reason says so rather than reporting it missing.
+     */
+    const pendingIntake = Effect.fn("PlaneIssueTracker.pendingIntake")(function* (
+      key: string,
+      identifier: string,
+      missing: IssueTrackerError,
+    ) {
+      const sequence = Number(key.slice(identifier.length + 1));
+      const stillMissing = (error: IssueTrackerError) =>
+        error.reason === "not-found" ? missing : error;
+      const project = yield* plane.project(identifier).pipe(Effect.mapError(stillMissing));
+      let cursor: string | undefined;
+      for (let page = 0; page < INTAKE_PAGES; page += 1) {
+        const read = yield* plane
+          .intakeEntries({ projectId: project.id, cursor })
+          .pipe(Effect.mapError(stillMissing));
+        const entry = read.items.find(
+          (candidate) => isPending(candidate) && candidate.issue_detail.sequence_id === sequence,
+        );
+        if (entry !== undefined) return { project, entry };
+        if (read.nextCursor === null) return yield* missing;
+        cursor = read.nextCursor;
+      }
+      return yield* PlaneApi.fail(
+        "getIssue",
+        "failed",
+        `Plane project ${project.identifier}'s Intake holds more entries than were read, so ${key} could not be looked up there.`,
+      );
+    });
+
     const api: StandaloneIssueTrackerApi = {
       kind: PlaneApi.KIND,
       capabilities: CAPABILITIES,
@@ -538,10 +688,44 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
 
       getIssue: Effect.fn("PlaneIssueTracker.getIssue")(function* (input) {
         const { key, identifier } = yield* requireKey("getIssue", input.key);
-        const [site, item, me] = yield* Effect.all(
-          [plane.site, plane.workItem(key), plane.me().pipe(Effect.orElseSucceed(() => null))],
+        const [site, found, me] = yield* Effect.all(
+          [
+            plane.site,
+            plane.workItem(key).pipe(
+              Effect.map((item) => ({ item, pending: null })),
+              Effect.catchIf(
+                (error) => error.reason === "not-found",
+                (missing) =>
+                  pendingIntake(key, identifier, missing).pipe(
+                    Effect.map((pending) => ({ item: null, pending })),
+                  ),
+              ),
+            ),
+            plane.me().pipe(Effect.orElseSucceed(() => null)),
+          ],
           { concurrency: 3 },
         );
+        if (found.pending !== null) {
+          // Read-only: no workflow, no permissions; comments of an entry are not read here.
+          return {
+            ...intakeSummary(
+              found.pending.entry,
+              found.pending.project,
+              site,
+              yield* intakeNames(found.pending.project.id, [found.pending.entry]),
+            ),
+            body: htmlToMarkdown(found.pending.entry.issue_detail.description_html),
+            viewer: me === null ? null : toActor(me).login,
+            viewerPermissions: NOTHING,
+            states: [],
+            comments: [],
+            commentsCursor: null,
+            commentsUnavailable: true,
+            events: [],
+            linkedPullRequests: [],
+          };
+        }
+        const item = found.item;
         const [page, states, activities] = yield* Effect.all(
           [
             plane
