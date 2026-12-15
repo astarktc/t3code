@@ -243,6 +243,19 @@ function readCursor(cursor: string | undefined) {
     : { plane: match[1]!, listed: Number(match[2]) };
 }
 
+/** An Intake listing's cursor: Plane's page cursor, then the row of that page to carry on from. */
+const INTAKE_ROW = "#";
+function readIntakeCursor(cursor: string | undefined) {
+  const at = cursor?.lastIndexOf(INTAKE_ROW) ?? -1;
+  if (cursor === undefined || at < 0) return { plane: cursor, skip: 0 };
+  const skip = Number(cursor.slice(at + 1));
+  const page = cursor.slice(0, at);
+  return {
+    plane: page.length === 0 ? undefined : page,
+    skip: Number.isSafeInteger(skip) && skip >= 0 ? skip : 0,
+  };
+}
+
 const sameText = (a: string | null | undefined, b: string) =>
   a != null && a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -683,6 +696,56 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         return {
           items: items.map((item) => toSummary(item, project.identifier, site, identifiers)),
           nextCursor: cursor === undefined ? null : complete ? `${cursor}~${listed}` : cursor,
+        };
+      }),
+
+      /**
+       * Pending Intake entries, newest first as Plane lists them, filtered from the pages read
+       * (Plane's list answers every status). Entries carry no resolved labels or people, so a
+       * listing narrowed by them is refused rather than answered empty.
+       */
+      listIntake: Effect.fn("PlaneIssueTracker.listIntake")(function* (input) {
+        if (
+          input.involvement !== "all" ||
+          input.assignee !== undefined ||
+          (input.labels ?? []).length > 0
+        ) {
+          return yield* PlaneApi.fail(
+            "listIntake",
+            "failed",
+            "Plane's Intake entries cannot be narrowed by people or labels.",
+          );
+        }
+        if (input.state === "closed") return { items: [], nextCursor: null };
+        const [site, project] = yield* Effect.all([plane.site, plane.project(input.scope)]);
+        const query = input.query?.trim().toUpperCase() ?? "";
+        const keeps = (entry: PlaneApi.PlaneIntakeEntry) =>
+          isPending(entry) &&
+          (query.length === 0 || entry.issue_detail.name.toUpperCase().includes(query));
+        const items: PlaneApi.PlaneIntakeEntry[] = [];
+        let { plane: cursor, skip } = readIntakeCursor(input.cursor);
+        let next: string | null = null;
+        for (let page = 0; page < FILTERED_PAGES; page += 1) {
+          const read = yield* plane.intakeEntries({ projectId: project.id, cursor });
+          const rows = read.items;
+          let row = skip;
+          for (; row < rows.length && items.length < input.limit; row += 1) {
+            if (keeps(rows[row]!)) items.push(rows[row]!);
+          }
+          // A full slice part-way through a page carries on from the next row of that page.
+          if (row < rows.length && rows.slice(row).some(keeps)) {
+            next = `${cursor ?? ""}${INTAKE_ROW}${row}`;
+            break;
+          }
+          next = read.nextCursor;
+          if (next === null || items.length >= input.limit) break;
+          cursor = next;
+          skip = 0;
+        }
+        const names = yield* intakeNames(project.id, items);
+        return {
+          items: items.map((entry) => intakeSummary(entry, project, site, names)),
+          nextCursor: next,
         };
       }),
 
