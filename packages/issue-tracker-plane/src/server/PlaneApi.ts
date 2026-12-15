@@ -186,6 +186,21 @@ const IntakeEntry = Schema.Struct({
 });
 export type PlaneIntakeEntry = typeof IntakeEntry.Type;
 
+const RelationRef = Schema.Struct({ project_id: Schema.String, issue_id: Schema.String });
+/** A work item's relations, both directions, by kind; other kinds are not read. */
+const Relations = Schema.Struct({
+  blocking: Schema.optional(Schema.Array(RelationRef)),
+  blocked_by: Schema.optional(Schema.Array(RelationRef)),
+});
+export type PlaneRelations = typeof Relations.Type;
+
+/** What names a related work item: its number, title and state. */
+const RelatedWorkItem = projection({
+  ...WORK_ITEM_REF,
+  state: Schema.optional(Schema.NullOr(Schema.Union([State, Schema.String]))),
+});
+export type PlaneRelatedWorkItem = typeof RelatedWorkItem.schema.Type;
+
 /** Plane's work-item search answers names and ids alone, never a page. */
 const SearchHits = Schema.Struct({
   issues: Schema.Array(Schema.Struct({ id: Schema.String })),
@@ -366,6 +381,15 @@ export class PlaneApi extends Context.Service<
     readonly states: (
       projectId: string,
     ) => Effect.Effect<ReadonlyArray<PlaneState>, IssueTrackerError>;
+    readonly relations: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+    }) => Effect.Effect<PlaneRelations, IssueTrackerError>;
+    /** By project and id, only what names it. */
+    readonly relatedWorkItem: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+    }) => Effect.Effect<PlaneRelatedWorkItem, IssueTrackerError>;
     /** Every status: Plane's list ignores a status filter. Never kept, since triage moves it. */
     readonly intakeEntries: (input: {
       readonly projectId: string;
@@ -703,6 +727,19 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const relations: PlaneApi["Service"]["relations"] = (input) =>
+    send("relations", Relations, {
+      method: "GET",
+      path: `projects/${encodeURIComponent(input.projectId)}/work-items/${encodeURIComponent(input.workItemId)}/relations/`,
+    });
+
+  const relatedWorkItem: PlaneApi["Service"]["relatedWorkItem"] = (input) =>
+    send("relatedWorkItem", RelatedWorkItem.schema, {
+      method: "GET",
+      path: `projects/${encodeURIComponent(input.projectId)}/work-items/${encodeURIComponent(input.workItemId)}/`,
+      query: { fields: RelatedWorkItem.fields, expand: "state" },
+    });
+
   const intakeEntries: PlaneApi["Service"]["intakeEntries"] = (input) =>
     send("intakeEntries", Page(IntakeEntry), {
       method: "GET",
@@ -765,6 +802,8 @@ export const make = Effect.gen(function* () {
     activityValue,
     searchWorkItems,
     states,
+    relations,
+    relatedWorkItem,
     intakeEntries,
     labels,
     members,
