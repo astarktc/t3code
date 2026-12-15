@@ -5,12 +5,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import {
-  IssueTrackerKind,
-  type IssueTrackerProjectBinding,
-  type OrchestrationProjectShell,
-  type ProjectId,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind, type IssueTrackerProjectBinding } from "@t3tools/contracts/issue";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import type {
   StandaloneIssueTrackerApi,
   TrackerIssueSummary,
@@ -49,7 +46,7 @@ function planeTracker(listed: string[], intake = true): StandaloneIssueTrackerAp
     capabilities: {
       create: false,
       edit: false,
-      comment: false,
+      comment: true,
       labels: true,
       assignees: true,
       reactions: false,
@@ -76,9 +73,33 @@ function planeTracker(listed: string[], intake = true): StandaloneIssueTrackerAp
             }),
         }
       : {}),
-    getIssue: unexpected,
+    getIssue: (input) =>
+      Effect.sync(() => {
+        listed.push(`detail ${input.key}${input.blockers === true ? " +blockers" : ""}`);
+        return {
+          ...summary(input.key),
+          body: "",
+          viewer: null,
+          viewerPermissions: {
+            setState: true,
+            comment: true,
+            edit: true,
+            labels: true,
+            assignees: true,
+          },
+          states: [],
+          comments: [],
+          commentsCursor: null,
+          events: [],
+          linkedPullRequests: [],
+          ...(input.blockers === true ? { blockers: { blockedBy: [], blocking: [] } } : {}),
+        };
+      }),
     getComments: unexpected,
-    comment: unexpected,
+    comment: (input) =>
+      Effect.sync(() => {
+        listed.push(`comment ${input.key}`);
+      }),
     update: unexpected,
     setState: unexpected,
     standalone: {
@@ -243,5 +264,32 @@ describe("IssueService listing scopes (QM-564)", () => {
       expect(result.entries).toEqual([]);
       expect(result.scopes).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "caches a detail read with blockers apart from a plain one, and drops both on a write",
+    () =>
+      Effect.gen(function* () {
+        const listed: string[] = [];
+        const service = yield* makeService({
+          projects: [shell("qm")],
+          tracker: planeTracker(listed),
+          bindings: { qm: { tracker: PLANE, scope: "QM" } },
+        });
+        const ref = { projectId: "qm" as ProjectId, tracker: PLANE, scope: "QM", key: "QM-1" };
+        const plain = yield* service.detail(ref);
+        const enriched = yield* service.detail({ ...ref, blockers: true });
+        expect("blockers" in plain).toBe(false);
+        expect(enriched.blockers).toEqual({ blockedBy: [], blocking: [] });
+        // Within the cache's life each kind is answered from its own entry.
+        yield* service.detail(ref);
+        yield* service.detail({ ...ref, blockers: true });
+        expect(listed).toEqual(["detail QM-1", "detail QM-1 +blockers"]);
+
+        yield* service.comment({ ...ref, body: "seen" });
+        yield* service.detail(ref);
+        yield* service.detail({ ...ref, blockers: true });
+        expect(listed.slice(2)).toEqual(["comment QM-1", "detail QM-1", "detail QM-1 +blockers"]);
+      }),
   );
 });

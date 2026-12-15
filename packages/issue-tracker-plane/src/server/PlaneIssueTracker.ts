@@ -19,7 +19,12 @@ import type {
   StandaloneIssueTrackerApi,
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
-import { IssuePriority, type IssueUnavailableField } from "@t3tools/contracts/fork/issueWork";
+import {
+  IssuePriority,
+  IssueStateGroup,
+  type IssueRelationRef,
+  type IssueUnavailableField,
+} from "@t3tools/contracts/fork/issueWork";
 import * as Schema from "effect/Schema";
 
 import {
@@ -81,6 +86,8 @@ const NOTHING: IssueViewerPermissions = {
   assignees: false,
 };
 const INTAKE_PENDING = -2;
+/** Related work items a detail reads one by one for their names; later ones keep their ids. */
+const RELATIONS_NAMED = 8;
 /** Intake pages a key lookup reads before saying it could not finish. */
 const INTAKE_PAGES = 5;
 
@@ -101,6 +108,7 @@ const CLOSED_GROUPS = new Set(["completed", "cancelled"]);
 const GROUP_ORDER = ["backlog", "unstarted", "started", "completed", "cancelled"];
 
 const isPriority = Schema.is(IssuePriority);
+const isStateGroup = Schema.is(IssueStateGroup);
 
 interface IntakeNames {
   readonly labels: ReadonlyMap<string, PlaneApi.PlaneLabel> | null;
@@ -452,6 +460,55 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       };
     });
 
+    /**
+     * What blocks a work item and what it blocks (QM-564), read with its detail: the relation
+     * list names ids alone, so the first few are read one by one for their key, title and state.
+     * One that fails, sits in a project this account cannot see, or comes past the cap keeps
+     * only its id.
+     */
+    const blockersOf = Effect.fn("PlaneIssueTracker.blockersOf")(function* (
+      item: PlaneApi.PlaneListedWorkItem,
+    ) {
+      const relations = yield* plane.relations({ projectId: item.project, workItemId: item.id });
+      const blockedBy = relations.blocked_by ?? [];
+      const blocking = relations.blocking ?? [];
+      const projectOf = new Map(
+        [...blockedBy, ...blocking].map((ref) => [ref.issue_id, ref.project_id]),
+      );
+      const read = [...projectOf.keys()].slice(0, RELATIONS_NAMED);
+      const [projects, named] = yield* Effect.all(
+        [
+          read.length === 0
+            ? Effect.succeed([])
+            : plane.projects().pipe(Effect.orElseSucceed(() => [])),
+          Effect.forEach(
+            read,
+            (workItemId) =>
+              plane.relatedWorkItem({ projectId: projectOf.get(workItemId)!, workItemId }).pipe(
+                Effect.map((related) => [workItemId, related] as const),
+                Effect.orElseSucceed(() => [workItemId, null] as const),
+              ),
+            { concurrency: 4 },
+          ),
+        ],
+        { concurrency: 2 },
+      );
+      const identifiers = new Map(projects.map((project) => [project.id, project.identifier]));
+      const found = new Map(named);
+      const toRef = (ref: { readonly issue_id: string }): IssueRelationRef => {
+        const related = found.get(ref.issue_id) ?? null;
+        const identifier = related === null ? undefined : identifiers.get(related.project);
+        const group = typeof related?.state === "object" ? related.state?.group : undefined;
+        return {
+          itemId: ref.issue_id,
+          key: identifier === undefined ? null : `${identifier}-${related!.sequence_id}`,
+          title: related?.name.trim() || null,
+          ...(isStateGroup(group) ? { stateGroup: group } : {}),
+        };
+      };
+      return { blockedBy: blockedBy.map(toRef), blocking: blocking.map(toRef) };
+    });
+
     /** A pending Intake entry as a listing row: a proposal, never a workflow item. */
     function intakeSummary(
       entry: PlaneApi.PlaneIntakeEntry,
@@ -528,13 +585,17 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         [
           wantsLabels
             ? plane.labels(projectId).pipe(
-                Effect.map((read): IntakeNames["labels"] => new Map(read.labels.map((l) => [l.id, l]))),
+                Effect.map(
+                  (read): IntakeNames["labels"] => new Map(read.labels.map((l) => [l.id, l])),
+                ),
                 Effect.orElseSucceed(() => null),
               )
             : Effect.succeed(new Map()),
           wantsPeople
             ? plane.members.pipe(
-                Effect.map((members): IntakeNames["people"] => new Map(members.map((m) => [m.id, m]))),
+                Effect.map(
+                  (members): IntakeNames["people"] => new Map(members.map((m) => [m.id, m])),
+                ),
                 Effect.orElseSucceed(() => null),
               )
             : Effect.succeed(new Map()),
@@ -789,7 +850,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           };
         }
         const item = found.item;
-        const [page, states, activities] = yield* Effect.all(
+        const [page, states, activities, blockers] = yield* Effect.all(
           [
             plane
               .comments({ projectId: item.project, workItemId: item.id, perPage: COMMENTS_PAGE })
@@ -805,8 +866,11 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
                 Effect.map((read) => read.items),
                 Effect.orElseSucceed(() => []),
               ),
+            input.blockers === true
+              ? blockersOf(item).pipe(Effect.orElseSucceed(() => null))
+              : Effect.succeed(null),
           ],
-          { concurrency: 3 },
+          { concurrency: 4 },
         );
         const read = page._tag === "Success" ? page.success : null;
         const subjects = yield* eventSubjects(item.project, item.id, activities);
@@ -820,6 +884,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         );
         return {
           ...summary,
+          ...(blockers === null ? {} : { blockers }),
           body: htmlToMarkdown(item.description_html),
           viewer: me === null ? null : toActor(me).login,
           viewerPermissions: EVERYTHING,

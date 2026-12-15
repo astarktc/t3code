@@ -67,6 +67,11 @@ export interface IssueScopeTarget {
   readonly scope: string;
 }
 
+/** Fork (QM-564): extra reads a detail asks for; a tracker that has none ignores them. */
+export interface ForkIssueReadOptions {
+  readonly blockers?: boolean | undefined;
+}
+
 export interface IssueTarget extends IssueScopeTarget {
   /** The issue's native id within the scope: `"123"` on GitHub, `"ENG-123"` on Linear. */
   readonly key: string;
@@ -148,7 +153,7 @@ export interface IssueTrackerApi {
    * read may leave out reactions, events and permissions, which only the issue page uses.
    */
   readonly getIssue: (
-    input: IssueTarget & { readonly brief?: boolean },
+    input: IssueTarget & { readonly brief?: boolean } & ForkIssueReadOptions,
   ) => Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
 
   /** Confirms an issue exists and names it for a thread link. */
