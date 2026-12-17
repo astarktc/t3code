@@ -456,7 +456,7 @@ const decodeClaudeLaunchArgSettings = Schema.decodeUnknownEffect(
  */
 export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapter.readLaunchArgSettings")(
   function* (input: {
-    readonly settings: ClaudeSettings | undefined;
+    readonly settings: Pick<ClaudeSettings, "launchArgs"> | undefined;
     readonly cwd: string | null;
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
