@@ -37,6 +37,7 @@ import type {
   SDKUserMessage,
   SettingSource,
   SpawnOptions as ClaudeSpawnOptions,
+  Settings as ClaudeSdkSettings,
 } from "@anthropic-ai/claude-agent-sdk";
 
 import {
@@ -503,6 +504,42 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
   });
 }
 
+const decodeProbeEnv = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.String));
+const decodeProbeApiKeyHelper = Schema.decodeUnknownOption(Schema.String);
+const decodeProbeModelPicker = Schema.decodeUnknownOption(
+  Schema.Struct({
+    options: Schema.mutable(
+      Schema.Array(
+        Schema.Struct({
+          model: Schema.String,
+          label: Schema.optionalKey(Schema.String),
+          description: Schema.optionalKey(Schema.String),
+          behavesAs: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    ),
+    replaceBuiltInOptions: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+
+/**
+ * The --settings keys that decide the account and models the probe reports. Claude Code drops
+ * the whole inline settings layer when any key in it is invalid, disableAllHooks included, so
+ * each key is forwarded only when well formed and nothing else is forwarded.
+ */
+function claudeProbeLaunchArgSettings(
+  settings: Readonly<Record<string, unknown>> | undefined,
+): Pick<ClaudeSdkSettings, "env" | "apiKeyHelper" | "modelPicker"> {
+  const env = decodeProbeEnv(settings?.env);
+  const apiKeyHelper = decodeProbeApiKeyHelper(settings?.apiKeyHelper);
+  const modelPicker = decodeProbeModelPicker(settings?.modelPicker);
+  return {
+    ...(Option.isSome(env) ? { env: env.value } : {}),
+    ...(Option.isSome(apiKeyHelper) ? { apiKeyHelper: apiKeyHelper.value } : {}),
+    ...(Option.isSome(modelPicker) ? { modelPicker: modelPicker.value } : {}),
+  };
+}
+
 /**
  * With gateway model discovery on, Claude Code refreshes its model cache in the background after
  * initialization, so the probe subprocess outlives init by Claude Code's discovery timeout.
@@ -587,6 +624,8 @@ const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
       disableAllHooks: Schema.Boolean,
       env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
       enabledPlugins: Schema.optionalKey(ProbeEnabledPlugins),
+      apiKeyHelper: Schema.optionalKey(Schema.String),
+      modelPicker: Schema.optionalKey(Schema.Unknown),
     }),
   ),
 );
@@ -616,6 +655,15 @@ const probeClaudeCapabilities = (
       claudeEnvironment,
     );
     const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    // An unreadable --settings value fails the turn, not the provider status.
+    const launchArgSettings = claudeProbeLaunchArgSettings(
+      yield* readClaudeLaunchArgSettings({
+        settings: claudeSettings,
+        cwd: cwd ?? null,
+        fileSystem: yield* FileSystem.FileSystem,
+        path: yield* Path.Path,
+      }).pipe(Effect.orElseSucceed(() => undefined)),
+    );
     // Workspace and usage-only probes discard models; the machine probe refreshes the shared cache.
     const graceMs = includeSettings
       ? claudeGatewayDiscoveryGraceMs({
@@ -626,7 +674,11 @@ const probeClaudeCapabilities = (
       : 0;
     // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
     let settingsFile: string | undefined;
-    if (hasLaunchAuth || enabledPlugins !== undefined) {
+    if (
+      hasLaunchAuth ||
+      enabledPlugins !== undefined ||
+      Object.keys(launchArgSettings).length > 0
+    ) {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       settingsFile = path.join(
@@ -636,8 +688,11 @@ const probeClaudeCapabilities = (
       yield* fileSystem.writeFileString(
         settingsFile,
         yield* encodeClaudeProbeSettingsFile({
+          ...launchArgSettings,
           ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
-          ...(hasLaunchAuth ? { env: launchAuthEnv } : {}),
+          ...(hasLaunchAuth || launchArgSettings.env !== undefined
+            ? { env: { ...launchArgSettings.env, ...launchAuthEnv } }
+            : {}),
           ...(enabledPlugins === undefined ? {} : { enabledPlugins }),
         }),
         { mode: 0o600 },
