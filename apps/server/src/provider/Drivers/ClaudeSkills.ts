@@ -905,9 +905,16 @@ const decodeSettingsEnv = Schema.decodeUnknownEffect(
   fromLenientJson(Schema.Struct({ env: Schema.optional(SettingsEnv) })),
 );
 
-/** The `env` values T3 Code reads from Claude's user and managed settings; later files win. */
+const decodeLaunchArgSettingsEnv = Schema.decodeUnknownEffect(
+  Schema.Struct({ env: Schema.optional(SettingsEnv) }),
+);
+
+/**
+ * The `env` values T3 Code reads from Claude's user settings, the instance's --settings launch
+ * argument and managed settings; later layers win, as in Claude Code.
+ */
 export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function* (
-  config: Pick<ClaudeSettings, "homePath">,
+  config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv,
 ): Effect.fn.Return<typeof SettingsEnv.Type, never, FileSystem.FileSystem | Path.Path> {
@@ -915,21 +922,33 @@ export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const configDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
-  const settingsEnv: typeof SettingsEnv.Type = {};
-  for (const settingsPath of claudeSettingsPaths(
+  const managedPaths = claudeManagedSettingsPaths(path, platform, environment);
+  const readFileEnv = (settingsPath: string) =>
+    fileSystem.readFileString(settingsPath).pipe(
+      Effect.flatMap(decodeSettingsEnv),
+      Effect.map((parsed) => parsed.env),
+      Effect.orElseSucceed(() => undefined),
+    );
+  // An unreadable --settings value fails the turn that uses it; here it adds no layer.
+  const launchArgEnv = readClaudeLaunchArgSettings({
+    settings: config.launchArgs === undefined ? undefined : { launchArgs: config.launchArgs },
+    cwd: cwd ?? null,
+    fileSystem,
     path,
-    configDirPath,
-    undefined,
-    platform,
-    environment,
-  )) {
-    const contents = yield* fileSystem
-      .readFileString(settingsPath)
-      .pipe(Effect.orElseSucceed(() => undefined));
-    if (contents === undefined) continue;
-    const parsed = yield* decodeSettingsEnv(contents).pipe(Effect.orElseSucceed(() => undefined));
-    Object.assign(settingsEnv, parsed?.env);
-  }
+  }).pipe(
+    Effect.flatMap((settings) => decodeLaunchArgSettingsEnv(settings ?? {})),
+    Effect.map((parsed) => parsed.env),
+    Effect.orElseSucceed(() => undefined),
+  );
+  const layers = [
+    ...claudeSettingsPaths(path, configDirPath, undefined, platform, environment)
+      .filter((settingsPath) => !managedPaths.includes(settingsPath))
+      .map(readFileEnv),
+    launchArgEnv,
+    ...managedPaths.map(readFileEnv),
+  ];
+  const settingsEnv: typeof SettingsEnv.Type = {};
+  for (const layer of layers) Object.assign(settingsEnv, yield* layer);
   return settingsEnv;
 });
 
