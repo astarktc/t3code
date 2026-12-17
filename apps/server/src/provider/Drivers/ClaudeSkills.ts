@@ -951,6 +951,29 @@ const decodeSettingsEnv = Schema.decodeUnknownEffect(
 const decodeLaunchArgSettingsEnv = Schema.decodeUnknownOption(SettingsEnv);
 
 /**
+ * The `env` of the instance's --settings, for callers that do not pass it. An unreadable value
+ * fails the turn that uses it; here it adds no layer. Without a cwd, a path relative to a checkout
+ * is not read.
+ */
+const readLaunchArgEnv = Effect.fnUntraced(function* (
+  config: Partial<Pick<ClaudeSettings, "launchArgs">>,
+  cwd: string | undefined,
+) {
+  if (config.launchArgs === undefined) return undefined;
+  const settings = { launchArgs: config.launchArgs };
+  if (cwd === undefined && (yield* claudeLaunchArgSettingsScope(settings)) !== "instance") {
+    return undefined;
+  }
+  const launchArgSettings = yield* readClaudeLaunchArgSettings({
+    settings,
+    cwd: cwd ?? null,
+    fileSystem: yield* FileSystem.FileSystem,
+    path: yield* Path.Path,
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  return launchArgSettings?.env;
+});
+
+/**
  * The `env` values T3 Code reads from Claude's user and managed settings; later files win.
  * `launchArgEnv` is the `env` of `--settings`, which ranks between them.
  */
@@ -974,7 +997,8 @@ export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function
     ...managedPaths,
   ]) {
     if (settingsPath === "--settings") {
-      Object.assign(settingsEnv, Option.getOrUndefined(decodeLaunchArgSettingsEnv(launchArgEnv)));
+      const launchEnv = launchArgEnv ?? (yield* readLaunchArgEnv(config, cwd));
+      Object.assign(settingsEnv, Option.getOrUndefined(decodeLaunchArgSettingsEnv(launchEnv)));
       continue;
     }
     const contents = yield* fileSystem
