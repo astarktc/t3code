@@ -3931,6 +3931,51 @@ it.layer(
       ),
     );
 
+    it.effect("uses a --settings launch arg endpoint before the settings files", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-settings-",
+        });
+        yield* fileSystem.writeFileString(
+          path.join(configDir, "settings.json"),
+          JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com" } }),
+        );
+        const launchArgSettingsPath = path.join(configDir, "launch-settings.json");
+        yield* fileSystem.writeFileString(
+          launchArgSettingsPath,
+          JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gateway.example" } }),
+        );
+        const status = yield* checkClaudeProviderStatus(
+          {
+            ...defaultClaudeSettings,
+            homePath: configDir,
+            launchArgs: `--settings ${launchArgSettingsPath}`,
+          },
+          claudeCapabilities({
+            tokenSource: "ANTHROPIC_AUTH_TOKEN",
+            apiKeySource: "none",
+            apiProvider: "firstParty",
+          }),
+          { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
+          yield* fileSystem.makeTempDirectoryScoped(),
+        );
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.auth.type, "customEndpoint");
+        assert.strictEqual(status.auth.label, "Custom API endpoint");
+        assert.strictEqual(status.auth.endpoint, "https://gateway.example");
+      }).pipe(
+        Effect.provide(
+          layerMockSpawner((args) => {
+            const joined = args.join(" ");
+            if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
+            throw new Error(`Unexpected args: ${joined}`);
+          }),
+        ),
+      ),
+    );
+
     it.effect(
       "keeps Claude logged out when the instance endpoint is https://api.anthropic.com",
       () =>
