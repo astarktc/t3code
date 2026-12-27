@@ -35,6 +35,7 @@
     "./environmentHttp": "./src/environmentHttp.ts",
     "./filesystem": "./src/filesystem.ts",
     "./fork/issueWork": "./src/fork/issueWork.ts",
+    "./fork/wrapped": "./src/fork/wrapped.ts",
     "./git": "./src/git.ts",
     "./guestShare": "./src/guestShare.ts",
     "./guestStream": "./src/guestStream.ts",

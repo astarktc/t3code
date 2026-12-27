@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FORK_WRAPPED_HISTORY_FIELDS } from "./fork/wrapped.ts";
 
 /** Who made a model, or for other labs' models the provider that ran it. */
 export const WrappedFamily = Schema.Literals([
@@ -108,6 +109,7 @@ export const WrappedHistory = Schema.Struct({
   namesRetired: Schema.optionalKey(Schema.Literal(1)),
   /** Set since prompts that open with a file path count. A saved year without it is read again. */
   countsPaths: Schema.optionalKey(Schema.Literal(1)),
+  ...FORK_WRAPPED_HISTORY_FIELDS,
 });
 export type WrappedHistory = typeof WrappedHistory.Type;
 

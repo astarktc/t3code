@@ -1963,9 +1963,10 @@ export function createServerEnvironmentAtoms<R, E>(
       execute: (input, _emit, saved) => {
         const complete = Option.filter(
           saved,
-          ({ fromThreads, namesRetired, countsPaths, spend }) =>
+          ({ fromThreads, namesRetired, names, countsPaths, spend }) =>
             fromThreads !== 1 &&
             namesRetired === 1 &&
+            names !== undefined &&
             countsPaths === 1 &&
             spend?.byDay !== undefined &&
             spend.items.every(({ d }) => d !== undefined),

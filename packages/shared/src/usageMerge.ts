@@ -474,6 +474,7 @@ export interface ComputerUsage {
 export function usageByComputer(
   environments: readonly EnvironmentUsage[],
   expectedContractVersion: number,
+  onBucket?: (environmentId: EnvironmentId, bucket: UsageBucket) => void,
 ): ReadonlyArray<ComputerUsage> {
   const current = environments.filter(({ summary }) =>
     isCompatibleUsageContractVersion(summary.contractVersion, expectedContractVersion),
@@ -510,6 +511,7 @@ export function usageByComputer(
       ),
     };
     const { buckets } = contributionOf(environment, current, claims, sourceKey);
+    if (onBucket) for (const bucket of buckets) onBucket(environment.environmentId, bucket);
     for (const { provider, costUsd, t3CostUsd = 0 } of buckets) {
       add(computer.spend, provider, { usd: costUsd, t3Usd: t3CostUsd });
     }
