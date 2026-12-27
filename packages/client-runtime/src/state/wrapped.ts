@@ -7,19 +7,19 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
-import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
-import { WRAPPED_UNTIL } from "@t3tools/shared/wrappedEveryone";
+import type { UsageSummary } from "@t3tools/contracts/usage";
 import {
-  type WrappedMachineSource,
-  wrappedMachines,
-  wrappedSpendSince,
-} from "@t3tools/shared/wrappedMachines";
+  isCurrentHistory,
+  makeDiskSpend,
+  wrappedStartedAt as wrappedSpendSince,
+  wrappedUsageWindow,
+} from "@t3tools/shared/fork/wrapped";
+import { type WrappedMachineSource, wrappedMachines } from "@t3tools/shared/wrappedMachines";
 import {
   buildWrappedReport,
   WRAPPED_MIN_PROMPTS,
   type WrappedReport,
 } from "@t3tools/shared/wrappedReport";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -180,9 +180,6 @@ const PATIENCE = "5 seconds";
 /** A first scan of every agent's history can take minutes. The story starts without it after this. */
 const USAGE_PATIENCE = "8 seconds";
 
-const LAST_AT = Date.parse(WRAPPED_UNTIL) - 1;
-const utcDay = (at: number) => UsageDay.make(DateTime.formatIsoDateUtc(DateTime.makeUnsafe(at)));
-
 export function createWrappedViewAtom(options: WrappedAtomOptions) {
   return Atom.family((timeZone: string) => {
     // Adding up a year takes over 100 ms with many machines, and this atom follows every
@@ -200,6 +197,7 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
       }
       return built.report;
     };
+    const withDiskSpend = makeDiskSpend(timeZone);
     const patienceAtom = Atom.make(Effect.sleep(PATIENCE));
     // An answer starts a new scan, so each number of open questions has its own wait.
     const usagePatienceAtom = Atom.family((_openQuestions: number) =>
@@ -219,7 +217,7 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
         const result = get(options.server.wrappedHistory({ environmentId, input: {} }));
         // Reading it again can fail, and the saved year is still good then.
         const history = Option.getOrNull(AsyncResult.value(result));
-        if (history !== null) {
+        if (history !== null && isCurrentHistory(history)) {
           sources.push({
             environmentId,
             label,
@@ -246,6 +244,7 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
         }
         if (session._tag === "Initial") return "loading";
         if (session._tag !== "Success") return "failed";
+        if (result._tag === "Success" && !result.waiting) return "outdated";
         if (result._tag !== "Failure" || result.waiting) return "loading";
         return isUnknownRequestTag(result.cause) ? "outdated" : "failed";
       };
@@ -266,7 +265,7 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
           : buildReport(sources.map(({ history }) => history));
       // Without a story, or a Spend slide to compare with, there is nothing to ask permission for.
       const since =
-        report?.spend && report.prompts >= WRAPPED_MIN_PROMPTS
+        report && report.prompts >= WRAPPED_MIN_PROMPTS
           ? wrappedSpendSince(sources.map(({ history }) => history))
           : null;
       const accessPrompts: UsageAccessPrompt[] = [];
@@ -281,8 +280,7 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
         const result = get(
           options.server.usageSummary({
             environmentId,
-            // T3 Code's own spend starts and ends on UTC days, so the rest has to as well.
-            input: { sinceDay: utcDay(sinceAt), untilDay: utcDay(LAST_AT), timeZone: "UTC" },
+            input: wrappedUsageWindow(sinceAt, timeZone),
           }),
         );
         if (session._tag === "Success" && (result._tag === "Initial" || result.waiting)) {
@@ -325,7 +323,8 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
       const isPending =
         isReading ||
         (counting.size > 0 && get(usagePatienceAtom(accessPrompts.length))._tag !== "Success");
-      const machines = wrappedMachines(counted);
+      const spent = report === null ? null : withDiskSpend(report, counted);
+      const machines = wrappedMachines(spent?.sources ?? counted);
       const shown = environments.map((env): EnvironmentWrappedStatus =>
         counting.has(env.environmentId) ? { ...env, status: "loading" } : env,
       );
@@ -335,7 +334,9 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
         isLoading: shown.some(({ status }) => status === "loading"),
         accessPrompts,
         report:
-          isPending || report === null ? null : { ...report, ...(machines ? { machines } : {}) },
+          isPending || spent === null
+            ? null
+            : { ...spent.report, ...(machines ? { machines } : {}) },
       };
     }).pipe(Atom.withLabel(`wrapped:${timeZone}`));
   });

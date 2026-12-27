@@ -1,3 +1,4 @@
+import type { WrappedPricedTurn } from "@t3tools/contracts/fork/wrapped";
 import {
   type WrappedHistory,
   type WrappedModel,
@@ -5,6 +6,7 @@ import {
 } from "@t3tools/contracts/wrapped";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
+import { WRAPPED_SPEND_UNTIL } from "@t3tools/shared/fork/wrapped";
 import { COMPARED_FROM, WRAPPED_FROM, WRAPPED_UNTIL } from "@t3tools/shared/wrappedEveryone";
 import { QUARTER_HOUR_MS, wrappedFamilyOf } from "@t3tools/shared/wrappedReport";
 import * as Clock from "effect/Clock";
@@ -20,7 +22,7 @@ import { modelIdCandidates } from "../telemetry/ProviderDimensions.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import { resolveModelAliases } from "../usage/usageAggregation.ts";
 import { lookupRate, type RateTable } from "../usage/usagePricing.ts";
-import { makeModelResolver } from "./modelNames.ts";
+import { forkWrappedNames, makeModelResolver } from "./fork/modelNames.ts";
 
 const readFailed = (cause: unknown) => new WrappedReadError({ cause });
 const COMPARED_FROM_MS = Date.parse(COMPARED_FROM);
@@ -140,7 +142,7 @@ const make = Effect.gen(function* () {
       ON ran.provider_thread_id = turn.provider_thread_id
     WHERE thread.deleted_at IS NULL
       AND turn.completed_at >= ${WRAPPED_FROM}
-      AND turn.completed_at < ${WRAPPED_UNTIL}
+      AND turn.completed_at < ${WRAPPED_SPEND_UNTIL}
   `;
 
   const readTasks = sql<TaskRow>`
@@ -225,10 +227,12 @@ const make = Effect.gen(function* () {
     const dayTotals = new Map<string, { t: number; dayMs: number; usd: number }>();
     const quarterTotals = new Map<string, { t: number; at: number; usd: number }>();
     let earliestAt = Infinity;
+    const priced: WrappedPricedTurn[] = [];
 
     for (const row of turnRows) {
       const endedAt = Date.parse(row.endedAt);
-      if (row.startedAt !== null && endedAt >= COMPARED_FROM_MS) {
+      const isAfterYear = endedAt >= WRAPPED_UNTIL_MS;
+      if (row.startedAt !== null && endedAt >= COMPARED_FROM_MS && !isAfterYear) {
         turns.push([thread(row.threadId), Date.parse(row.startedAt), endedAt]);
       }
       if (rateTable === null || row.usageStatus !== "complete") continue;
@@ -236,7 +240,7 @@ const make = Effect.gen(function* () {
       const inputTokens = row.inputTokens ?? 0;
       const outputTokens = row.outputTokens ?? 0;
       if (inputTokens <= 0 && outputTokens <= 0) continue;
-      const named = resolveModel(row.model);
+      const named = resolveModel.listed(row.model);
       const rate = rateFor(rateTable, row.model, named?.slug);
       if (rate === null) continue;
       // Stored counts are per-turn totals (not per-request), so use base rates to avoid overcharging.
@@ -252,9 +256,11 @@ const make = Effect.gen(function* () {
         cacheWrite * rate.cacheCreationCostPerToken +
         outputTokens * rate.outputCostPerToken;
       if (!(usd > 0) || !Number.isFinite(usd)) continue;
-      if (Number.isFinite(endedAt) && endedAt < earliestAt) earliestAt = endedAt;
       const t = thread(row.threadId);
       const m = model(row.ranBy, row.model);
+      priced.push({ t, at: endedAt, ...(m === undefined ? {} : { m }), d: row.ranBy ?? "", usd });
+      if (isAfterYear) continue;
+      if (Number.isFinite(endedAt) && endedAt < earliestAt) earliestAt = endedAt;
       const key = `${t}:${m ?? ""}:${row.ranBy ?? ""}`;
       const existing = spendTotals.get(key);
       if (existing) existing.usd += usd;
@@ -336,6 +342,8 @@ const make = Effect.gen(function* () {
       models,
       namesRetired: 1,
       countsPaths: 1,
+      ...forkWrappedNames(resolveModel),
+      priced,
     } satisfies WrappedHistory;
   });
 

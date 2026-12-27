@@ -56,7 +56,7 @@ const LEAST_KNOWN_SHARE = 0.9;
 const isUsageProvider = Schema.is(UsageProviderKind);
 
 /** The provider whose history on disk holds a driver's sessions too. */
-function usageProviderOf(driver: string): UsageProviderKind | null {
+export function usageProviderOf(driver: string): UsageProviderKind | null {
   const provider = driver === "claudeAgent" ? "claude" : driver;
   return isUsageProvider(provider) ? provider : null;
 }
@@ -99,7 +99,7 @@ export function wrappedMachines(
     ),
   ];
 
-  const list = groups
+  const all = groups
     .map(({ environmentIds, spend }): WrappedMachine => {
       const inT3 = new Map<UsageProviderKind | null, number>();
       const byEnvironment = new Map(environmentIds.map((id) => [id, 0]));
@@ -143,17 +143,17 @@ export function wrappedMachines(
           ),
       };
     })
-    .filter(({ usd }) => usd >= 1)
     .sort((a, b) => b.usd - a.usd);
+  const list = all.filter(({ usd }) => usd >= 1);
   if (list.length === 0) return undefined;
   return {
     list,
-    t3Usd: list.reduce((total, { t3Usd }) => total + t3Usd, 0),
-    usd: list.reduce((total, { usd }) => total + usd, 0),
-    countsOtherTools: list.some(({ countsOtherTools }) => countsOtherTools),
+    t3Usd: all.reduce((total, { t3Usd }) => total + t3Usd, 0),
+    usd: all.reduce((total, { usd }) => total + usd, 0),
+    countsOtherTools: all.some(({ countsOtherTools }) => countsOtherTools),
     // An older T3 Code cannot say what its turns cost.
     isComplete:
-      list.every(({ isComplete }) => isComplete) &&
+      all.every(({ isComplete, usd }) => isComplete || usd === 0) &&
       sources.every(({ history }) => history.spend !== undefined),
   };
 }

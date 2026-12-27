@@ -1915,7 +1915,8 @@ export function MachinesSlide({ report, vp }: SlideProps) {
             <b>
               <Var>{format.dollars(spend.recentUsd, locale)}</Var>
             </b>{" "}
-            in T3 Code in the last 30 days.
+            in T3 Code from <Var>{format.longDay(report.comparedFrom, locale)}</Var> to{" "}
+            <Var>{format.longDay(report.comparedTo, locale)}</Var>.
           </T>
         )
       }

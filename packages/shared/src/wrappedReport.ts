@@ -847,7 +847,7 @@ function spendReport(
 const FIRST_DAY = `${WRAPPED_YEAR}-01-01`;
 
 /** Some systems report a zone that `Intl` rejects, such as `Etc/Unknown`. */
-function supportedTimeZone(timeZone: string): string {
+export function supportedTimeZone(timeZone: string): string {
   try {
     return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone;
   } catch {
