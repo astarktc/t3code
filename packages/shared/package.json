@@ -145,6 +145,7 @@
     "./devProxy": "./src/devProxy.ts",
     "./usageMerge": "./src/usageMerge.ts",
     "./fork/usage": "./src/fork/usage.ts",
+    "./fork/wrapped": "./src/fork/wrapped.ts",
     "./wrappedEveryone": "./src/wrappedEveryone.ts",
     "./wrappedMachines": "./src/wrappedMachines.ts",
     "./wrappedReport": "./src/wrappedReport.ts",
