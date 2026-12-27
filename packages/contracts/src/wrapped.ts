@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FORK_WRAPPED_HISTORY_FIELDS } from "./fork/wrapped.ts";
 
 /** Who made a model, or for other labs' models the provider that ran it. */
 export const WrappedFamily = Schema.Literals([
@@ -93,6 +94,7 @@ export const WrappedHistory = Schema.Struct({
    * from threads has it only when every thread could be read.
    */
   namesRetired: Schema.optionalKey(Schema.Literal(1)),
+  ...FORK_WRAPPED_HISTORY_FIELDS,
 });
 export type WrappedHistory = typeof WrappedHistory.Type;
 
