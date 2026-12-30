@@ -199,6 +199,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.issuesUpdate]: "issues",
   [WS_METHODS.issuesSetState]: "issues",
   [WS_METHODS.issuesReact]: "issues",
+  [WS_METHODS.issuesDecideIntake]: "issues",
   [WS_METHODS.issueTrackersList]: "issues",
   [WS_METHODS.issueTrackersConnect]: "issues",
   [WS_METHODS.issueTrackersBindProject]: "issues",

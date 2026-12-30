@@ -35,6 +35,7 @@ import {
   planeWorkspace,
 } from "../shared/issueUrl.ts";
 import { hasUnwritableContent, htmlToMarkdown, markdownToHtml } from "./html.ts";
+import * as IntakeDecision from "./intakeDecision.ts";
 import * as PlaneApi from "./PlaneApi.ts";
 import { foreignParentProject, workPictureOf } from "./workPicture.ts";
 
@@ -77,15 +78,18 @@ const EVERYTHING: IssueViewerPermissions = {
   assignees: true,
 };
 
-/** A pending Intake entry is read-only here: triage stays in Plane and in the Plane tools. */
-const NOTHING: IssueViewerPermissions = {
-  setState: false,
+/**
+ * A pending Intake entry takes one decision, which `setState` offers, and comments that name it, so
+ * a client that cannot name it is offered none.
+ */
+const PROPOSAL: IssueViewerPermissions = {
+  setState: true,
   comment: false,
+  intakeComment: true,
   edit: false,
   labels: false,
   assignees: false,
 };
-const INTAKE_PENDING = -2;
 /** Related work items a detail reads one by one for their names; later ones keep their ids. */
 const RELATIONS_NAMED = 8;
 /** Intake pages a key lookup reads before saying it could not finish. */
@@ -152,7 +156,7 @@ const UNKNOWN_STATE: IssueState = { category: "open", name: "Unknown" };
 /** Triage states belong to Plane's intake, not the workflow a work item moves along. */
 const workflow = (states: ReadonlyArray<PlaneApi.PlaneState>) =>
   states
-    .filter((state) => state.is_triage !== true)
+    .filter((state) => state.is_triage !== true && state.group !== "triage")
     .toSorted((a, b) => {
       const group = GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group);
       return group !== 0 ? group : (a.sequence ?? 0) - (b.sequence ?? 0);
@@ -288,6 +292,7 @@ const matchesUser = (user: PlaneApi.PlaneUser, named: string) =>
 export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.PlaneApi> = Effect.gen(
   function* () {
     const plane = yield* PlaneApi.PlaneApi;
+    const intake = yield* IntakeDecision.make;
 
     const issueUrl = (key: string) =>
       Effect.map(plane.site, (site) => planeIssueUrl(site.origin, site.slug, key));
@@ -366,8 +371,8 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         : Effect.succeed({ key: trimmed, identifier: match[1]! });
     };
 
-    /** The work item a write names, refused unless it is one of the bound project's. */
-    const requireProjectItem = Effect.fn("PlaneIssueTracker.requireProjectItem")(function* (
+    /** The key a write names, refused unless it is one of the bound project's. */
+    const requireProjectKey = Effect.fn("PlaneIssueTracker.requireProjectKey")(function* (
       operation: string,
       input: { readonly scope: string; readonly key: string },
     ) {
@@ -380,9 +385,16 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           `${key} does not belong to Plane project ${scope}.`,
         );
       }
-      const project = yield* plane.project(scope);
-      const item = yield* plane.workItemRef(key);
-      return { key, project, item };
+      return { key, project: yield* plane.project(scope) };
+    });
+
+    /** The work item a write names; a pending Intake entry is none. */
+    const requireProjectItem = Effect.fn("PlaneIssueTracker.requireProjectItem")(function* (
+      operation: string,
+      input: { readonly scope: string; readonly key: string },
+    ) {
+      const { key, project } = yield* requireProjectKey(operation, input);
+      return { key, project, item: yield* plane.workItemRef(key) };
     });
 
     const stateIds = (projectId: string) => Effect.map(plane.states(projectId), workflow);
@@ -617,7 +629,8 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       return { labels, people } satisfies IntakeNames;
     });
 
-    const isPending = (entry: PlaneApi.PlaneIntakeEntry) => entry.status === INTAKE_PENDING;
+    const isPending = (entry: PlaneApi.PlaneIntakeEntry) =>
+      entry.status === IntakeDecision.INTAKE_PENDING;
 
     /**
      * The pending Intake entry a key names, for a key Plane's work-item lookup reports missing
@@ -626,6 +639,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
      * an Intake read that fails for another reason says so rather than reporting it missing.
      */
     const pendingIntake = Effect.fn("PlaneIssueTracker.pendingIntake")(function* (
+      operation: string,
       key: string,
       identifier: string,
       missing: IssueTrackerError,
@@ -647,9 +661,29 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
         cursor = read.nextCursor;
       }
       return yield* PlaneApi.fail(
-        "getIssue",
+        operation,
         "failed",
         `Plane project ${project.identifier}'s Intake holds more entries than were read, so ${key} could not be looked up there.`,
+      );
+    });
+
+    /**
+     * Where a key's comments are read: its work item, or the item its pending Intake entry proposes,
+     * which Plane's lookup hides but whose comments it serves by id and keeps on acceptance.
+     */
+    const commentThread = Effect.fn("PlaneIssueTracker.commentThread")(function* (key: string) {
+      return yield* plane.workItemRef(key).pipe(
+        Effect.map((item) => ({ projectId: item.project, workItemId: item.id })),
+        Effect.catchIf(
+          (error) => error.reason === "not-found",
+          (missing) =>
+            pendingIntake("getComments", key, key.slice(0, key.lastIndexOf("-")), missing).pipe(
+              Effect.map(({ project, entry }) => ({
+                projectId: project.id,
+                workItemId: entry.issue,
+              })),
+            ),
+        ),
       );
     });
 
@@ -849,7 +883,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
               Effect.catchIf(
                 (error) => error.reason === "not-found",
                 (missing) =>
-                  pendingIntake(key, identifier, missing).pipe(
+                  pendingIntake("getIssue", key, identifier, missing).pipe(
                     Effect.map((pending) => ({ item: null, pending })),
                   ),
               ),
@@ -859,21 +893,32 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
           { concurrency: 3 },
         );
         if (found.pending !== null) {
-          // Read-only: no workflow, no permissions; comments of an entry are not read here.
+          const { project, entry } = found.pending;
+          const [names, page, states] = yield* Effect.all(
+            [
+              intakeNames(project.id, [entry]),
+              plane
+                .comments({
+                  projectId: project.id,
+                  workItemId: entry.issue,
+                  perPage: COMMENTS_PAGE,
+                })
+                .pipe(Effect.orElseSucceed(() => null)),
+              plane.states(project.id).pipe(Effect.orElseSucceed(() => [])),
+            ],
+            { concurrency: 3 },
+          );
           return {
-            ...intakeSummary(
-              found.pending.entry,
-              found.pending.project,
-              site,
-              yield* intakeNames(found.pending.project.id, [found.pending.entry]),
-            ),
-            body: htmlToMarkdown(found.pending.entry.issue_detail.description_html),
+            ...intakeSummary(entry, project, site, names),
+            commentCount: page?.total ?? page?.items.length ?? 0,
+            body: htmlToMarkdown(entry.issue_detail.description_html),
             viewer: me === null ? null : toActor(me).login,
-            viewerPermissions: NOTHING,
-            states: [],
-            comments: [],
-            commentsCursor: null,
-            commentsUnavailable: true,
+            viewerPermissions: PROPOSAL,
+            // Where accepting may put it.
+            states: workflow(states).map(toState),
+            comments: (page?.items ?? []).map(toComment),
+            commentsCursor: page?.nextCursor ?? null,
+            ...(page === null ? { commentsUnavailable: true } : {}),
             events: [],
             linkedPullRequests: [],
           };
@@ -934,10 +979,8 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
 
       getComments: Effect.fn("PlaneIssueTracker.getComments")(function* (input) {
         const { key } = yield* requireKey("getComments", input.key);
-        const item = yield* plane.workItemRef(key);
         const page = yield* plane.comments({
-          projectId: item.project,
-          workItemId: item.id,
+          ...(yield* commentThread(key)),
           perPage: COMMENTS_PAGE,
           cursor: input.cursor,
         });
@@ -963,8 +1006,33 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, PlaneApi.Plan
       }),
 
       comment: Effect.fn("PlaneIssueTracker.comment")(function* (input) {
-        const { project, item } = yield* requireProjectItem("comment", input);
-        yield* plane.addComment(project.id, item.id, markdownToHtml(input.body));
+        const html = markdownToHtml(input.body);
+        if (input.intakeItemId === undefined) {
+          const { project, item } = yield* requireProjectItem("comment", input);
+          return yield* plane.addComment(project.id, item.id, html);
+        }
+        const { key, project } = yield* requireProjectKey("comment", input);
+        const proposal = yield* intake.requirePending("comment", {
+          key,
+          project,
+          itemId: input.intakeItemId,
+        });
+        yield* plane.addComment(proposal.projectId, proposal.workItemId, html);
+      }),
+
+      decideIntake: Effect.fn("PlaneIssueTracker.decideIntake")(function* (input) {
+        const { key, project } = yield* requireProjectKey("decideIntake", input);
+        yield* intake.decide({
+          key,
+          project,
+          itemId: input.itemId,
+          resolution: input.resolution,
+          destinations: stateIds(project.id),
+          targetItem: (target) =>
+            requireProjectItem("decideIntake", { scope: input.scope, key: target }).pipe(
+              Effect.map((original) => ({ id: original.item.id, key: original.key })),
+            ),
+        });
       }),
 
       update: Effect.fn("PlaneIssueTracker.update")(function* (input) {

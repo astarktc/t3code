@@ -88,7 +88,7 @@ export function issueWriteAccess(detail: IssueDetail, canWrite: boolean, resolve
     assignees: may(detail.capabilities.assignees, detail.viewerPermissions.assignees),
     react: blocked === null && detail.capabilities.reactions,
     /** The states the issue can move to; empty when the viewer may not move it. */
-    states: may(true, detail.viewerPermissions.setState)
+    states: may(detail.intakeStatus === undefined, detail.viewerPermissions.setState)
       ? detail.states.filter((state) => state.name !== detail.state.name)
       : [],
   };
