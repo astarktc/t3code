@@ -59,12 +59,20 @@ or use a reset. It can't establish which account a Pi `auto/*` request would use
 
 ## Pending Plane proposals (extends the issue panel; upstream has no user page for issues)
 
-- **Open a pending Intake entry from its key** (web/desktop): a bare Plane key such as `QM-549`
-  that names an entry still waiting in the project's Intake opens the issue panel marked
-  **Pending in Intake · read-only proposal**, with the proposal and recommendation. Accept,
-  decline or edit it in Plane; the panel offers no state changes, comments or edits for it.
-  Hovering the key previews the proposal. A declined, snoozed or duplicate entry, or a number that
-  was never used, still shows "Could not load this issue".
+- **Decide on a proposal** (web/desktop): open a pending key such as `QM-549` in the issue
+  panel. In a writable project, click **Pending in Intake** to accept into Backlog or another
+  project state, mark a duplicate by searching for the original in the same project, or decline.
+  For an older original, choose **Load more** even if the first page has no matches. Scheduled
+  needs a date. Only a Plane project admin can save a decision. Acceptance opens the
+  ordinary issue in place; it does not launch an agent. If the requested move fails after
+  acceptance, check the ordinary issue rather than trying to accept it again.
+- **Comment before deciding** or leave a comment without deciding. With a draft, choose whether
+  to post it first. If posting fails, the decision stops. A lost reply can mean the comment
+  arrived: the panel checks the discussion. If it cannot tell, use **Check again** or confirm
+  whether it arrived before retrying. A successful post stays on the proposal
+  even if the decision fails. Acceptance keeps the discussion and your unsent draft. After a
+  decline or duplicate, copy any unsent text from the result before leaving; the key no longer
+  opens an ordinary issue. Find closed proposals in Plane's Intake.
 - **Unavailable versus none**: when Plane does not answer for an entry's labels or people, the
   panel says **Unavailable** instead of **None**.
 

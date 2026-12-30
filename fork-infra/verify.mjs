@@ -23,7 +23,7 @@ const WORKERS = "--maxWorkers=4";
 const TYPES = [
   "apps/server", "apps/web", "apps/desktop", "packages/shared", "packages/contracts",
   "packages/client-runtime", "packages/issue-tracker-plane", "packages/source-control-core",
-  "packages/provider-core", "packages/provider-pi",
+  "packages/source-control-github", "packages/provider-core", "packages/provider-pi",
 ];
 const SERVER = ["src/provider", "src/auth", "src/issue", "src/mcp", "src/persistence",
   "src/orchestration-v2/Adapters", "src/telemetry", "src/usage", "src/wrapped"];
@@ -48,6 +48,7 @@ const jobs = [
   vitest("contracts", "packages/contracts", ...ROOT_CONFIG),
   vitest("issue-tracker-plane", "packages/issue-tracker-plane", ...ROOT_CONFIG),
   vitest("source-control-core", "packages/source-control-core", ...ROOT_CONFIG),
+  vitest("source-control-github", "packages/source-control-github", ...ROOT_CONFIG, "src/server/GitHubIssueTracker.test.ts"),
   vitest("provider-core", "packages/provider-core", ...ROOT_CONFIG),
 ];
 

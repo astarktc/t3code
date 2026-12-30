@@ -430,7 +430,7 @@ Per-patch invariants to grep on every new base:
   ids, parents, priority, state group and date-only deadlines; `issues.list` with
   `intake: "pending"` lists pending Intake entries; a detail read with `blockers: true` carries
   what blocks the item and what it blocks; a bare key whose work-item lookup is missing opens its
-  pending Intake entry read-only. The wire fields live in `packages/contracts/src/fork/issueWork.ts`
+  pending Intake entry (panel actions below). The wire fields live in `packages/contracts/src/fork/issueWork.ts`
   (exported once, as `@t3tools/contracts/fork/issueWork`), the full-read helpers in
   `packages/client-runtime/src/fork/issueWorkPicture.ts`, the server glue in
   `apps/server/src/issue/fork/`. Hooks to grep on every new base:
@@ -451,20 +451,43 @@ Per-patch invariants to grep on every new base:
     Intake listing, or a cached plain detail for a blockers read.
   - `apps/server/src/mcp/toolkits/issues/handlers.ts`: `writable: issueTakesWrites(detail)`, so
     an agent never sees a pending entry as writable.
-  - `apps/web/src/components/issue/IssueDetailPanel.tsx`: `<IssueIntakeNote detail={detail} />`
-    in the meta line (the "Pending in Intake · read-only proposal" mark) and `IssueFieldEmpty`
-    around the labels' and assignees' "None" ("Unavailable" for a field the tracker could not
-    read). No test covers these hook lines or the note; grep them.
+  - `apps/web/src/components/issue/IssueDetailPanel.tsx`: `IssueIntakeNote` in the meta line
+    and `IssueFieldEmpty` around the labels' and assignees' "None" ("Unavailable" for a field
+    the tracker could not read). Home's own inspection stays read-only.
   - Plane driver (`packages/issue-tracker-plane`): `getIssue` tries `pendingIntake` only when
     the work-item lookup reports not-found, and only in the key's own project; declined,
     snoozed, duplicate and unknown numbers stay not-found, and an Intake read that fails for
-    another reason says so. Pending entries get no states and no viewer permissions. The listing
+    another reason says so. The listing
     reads parents with `expand=parent` from the same page, never per item. On a Plane upgrade,
     re-check the Intake endpoint's `status` values (pending is `-2`) and the relations endpoint.
   - The panel and the hover card (`IssueLinkPreview`) both read `issues.detail`, so both show a
     pending entry. Thread-link metadata (`getIssueLink`, `IssueService`'s `linkMetadata`) still
     treats a pending key as unknown. Drop the parts upstream ships: Intake reads, relation
     reads, or listing fields with the same none-versus-unavailable distinction.
+- **Plane Intake decisions** (own patch, QM-637; no migration or new scope). The web/desktop
+  issue panel offers the decision, **not** agent tools or Home. Keep ordinary `setState` and
+  `update` off pending items. On each rebase check:
+  - `issues.decideIntake` in contracts, `clientRpcPermissions` (source-control write), `ws.ts`,
+    `IssueService` (`requireWritable`, invalidate on partial failure too), `IssueTracker` and
+    `IssueTrackerHost` (forward under the selected account). Do not dispatch from acceptance.
+  - `packages/issue-tracker-plane/src/server/intakeDecision.ts`: on a Plane upgrade recheck
+    Intake GET and PATCH by **issue** UUID. Send status alone before moving an accepted item:
+    Plane can ignore a member's decision with HTTP 200 but apply a bundled issue edit. Read back
+    the decision, original for duplicates, and destination and scheduled date on acceptance.
+    Comments use the underlying issue UUID even while key lookup returns not-found. Keep the
+    `viewerPermissions.intakeComment` distinct from `comment` so old clients stay read-only for
+    comments. Both panel comment paths send the displayed `intakeItemId`. Check it before posting:
+    the same project key can name a different entry after rebinding. Ordinary comments must not
+    fall through to Intake. Keep the `forbidden` tracker reason in `IssueTracker.ts` and the
+    exhaustive `GitHubIssueTracker.ts` map: `IssueService` maps a Plane 403 to `read-only`,
+    distinct from a comment POST with an unknown outcome.
+  - `IssueDetailPanel` hooks `IssueIntakeControl`, `useClosedIntakeView` and `issueDraftUrl`.
+    `client-runtime`'s `issueWriteAccess` keeps pending destinations out of ordinary transitions;
+    `state/issues.ts` refreshes after a decision even on failure. `IssueCommentGate` and the
+    `issue` prop to `IssueCommentComposer` (`useIssueCommentPost`) keep uncertain posts out of
+    both send paths until reconciled. Check draft continuity across the change of URL, duplicate
+    search past empty pages, environment cleanup in `connection/platform.ts`, and panel tests in
+    `components/issue/fork/`. Drop when upstream supports these Plane decisions and comments.
 - **Home** (own quality-of-life patch, an early prototype under active design; web-only, one
   commit, no reference branch): a read-only view of Quartermaster's Plane work at `/home`, with a
   Home row above Limits in the sidebar footer. The code lives in
