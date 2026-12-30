@@ -169,6 +169,8 @@ const IntakeEntry = Schema.Struct({
   id: Schema.String,
   status: Schema.Number,
   issue: Schema.String,
+  /** The work item a duplicate repeats. */
+  duplicate_to: Schema.optional(Schema.NullOr(Schema.String)),
   created_at: Schema.optional(Schema.NullOr(Schema.String)),
   issue_detail: Schema.Struct({
     id: Schema.String,
@@ -185,6 +187,14 @@ const IntakeEntry = Schema.Struct({
   }),
 });
 export type PlaneIntakeEntry = typeof IntakeEntry.Type;
+
+/** Where a work item stands: its state by id and its due date. */
+const WorkItemPlacement = projection({
+  id: Schema.String,
+  state: Schema.optional(Schema.NullOr(Schema.String)),
+  target_date: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type PlaneWorkItemPlacement = typeof WorkItemPlacement.schema.Type;
 
 const RelationRef = Schema.Struct({ project_id: Schema.String, issue_id: Schema.String });
 /** A work item's relations, both directions, by kind; other kinds are not read. */
@@ -316,6 +326,7 @@ export interface PlaneWorkItemFields {
   readonly state?: string;
   readonly labels?: ReadonlyArray<string>;
   readonly assignees?: ReadonlyArray<string>;
+  readonly target_date?: string;
 }
 
 export class PlaneApi extends Context.Service<
@@ -395,6 +406,23 @@ export class PlaneApi extends Context.Service<
       readonly projectId: string;
       readonly cursor?: string | undefined;
     }) => Effect.Effect<PlanePage<PlaneIntakeEntry>, IssueTrackerError>;
+    /** One entry by the id of the work item it proposes, whatever its status. */
+    readonly intakeEntry: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+    }) => Effect.Effect<PlaneIntakeEntry, IssueTrackerError>;
+    /** Success only means Plane answered: it ignores a decision this account may not make. */
+    readonly decideIntakeEntry: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+      readonly status: number;
+      readonly duplicateTo?: string;
+    }) => Effect.Effect<void, IssueTrackerError>;
+    /** By project and id; an item still in triage is not found. */
+    readonly workItemPlacement: (input: {
+      readonly projectId: string;
+      readonly workItemId: string;
+    }) => Effect.Effect<PlaneWorkItemPlacement, IssueTrackerError>;
     readonly labels: (
       projectId: string,
     ) => Effect.Effect<
@@ -484,13 +512,17 @@ export const make = Effect.gen(function* () {
         said(body) ?? "Plane has nothing at that address.",
       );
     }
+    if (response.status === 403) {
+      return yield* fail(
+        operation,
+        "forbidden",
+        said(body) ?? "This Plane account is not allowed to do that.",
+      );
+    }
     return yield* fail(
       operation,
       "failed",
-      said(body) ??
-        (response.status === 403
-          ? "This Plane account is not allowed to do that."
-          : `Plane returned HTTP ${response.status}.`),
+      said(body) ?? `Plane returned HTTP ${response.status}.`,
     );
   });
 
@@ -504,6 +536,8 @@ export const make = Effect.gen(function* () {
       readonly query?: Query;
       readonly body?: unknown;
       readonly credential?: IssueTrackerCredential | undefined;
+      /** Opens the detail of a failure that can hide a write that landed; a refusal never has it. */
+      readonly unconfirmed?: string;
     },
   ): Effect.fn.Return<S["Type"], IssueTrackerError, S["DecodingServices"]> {
     yield* Effect.annotateCurrentSpan({ "plane.operation": operation });
@@ -531,8 +565,10 @@ export const make = Effect.gen(function* () {
             }),
       }),
     );
+    const unsure = (detail: string) =>
+      request.unconfirmed === undefined ? detail : `${request.unconfirmed} ${detail}`;
     const unreachable = (cause: unknown) =>
-      fail(operation, "failed", "Plane could not be reached.", { cause });
+      fail(operation, "failed", unsure("Plane could not be reached."), { cause });
     return yield* Effect.gen(function* () {
       const response = yield* httpClient
         .execute(
@@ -542,7 +578,13 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(unreachable));
       if (response.status < 200 || response.status >= 300) {
-        return yield* refusal(operation, response);
+        return yield* refusal(operation, response).pipe(
+          Effect.mapError((error) =>
+            response.status < 500
+              ? error
+              : fail(operation, error.reason, unsure(error.detail), { cause: error }),
+          ),
+        );
       }
       // Cloudflare Access answers a request without its token with its login page.
       if (/text\/html/iu.test(response.headers["content-type"] ?? "")) {
@@ -555,7 +597,7 @@ export const make = Effect.gen(function* () {
       if (response.status === 204) return undefined as S["Type"];
       return yield* HttpClientResponse.schemaBodyJson(schema)(response).pipe(
         Effect.mapError((cause) =>
-          fail(operation, "failed", "Plane returned an unexpected body.", { cause }),
+          fail(operation, "failed", unsure("Plane returned an unexpected body."), { cause }),
         ),
       );
     }).pipe(
@@ -747,6 +789,29 @@ export const make = Effect.gen(function* () {
       query: { per_page: PAGE, cursor: input.cursor },
     }).pipe(Effect.map(toPage));
 
+  const intakeEntryPath = (input: { readonly projectId: string; readonly workItemId: string }) =>
+    `projects/${encodeURIComponent(input.projectId)}/intake-issues/${encodeURIComponent(input.workItemId)}/`;
+
+  const intakeEntry: PlaneApi["Service"]["intakeEntry"] = (input) =>
+    send("intakeEntry", IntakeEntry, { method: "GET", path: intakeEntryPath(input) });
+
+  const decideIntakeEntry: PlaneApi["Service"]["decideIntakeEntry"] = (input) =>
+    send("decideIntakeEntry", Schema.Unknown, {
+      method: "PATCH",
+      path: intakeEntryPath(input),
+      body: {
+        status: input.status,
+        ...(input.duplicateTo === undefined ? {} : { duplicate_to: input.duplicateTo }),
+      },
+    }).pipe(Effect.asVoid);
+
+  const workItemPlacement: PlaneApi["Service"]["workItemPlacement"] = (input) =>
+    send("workItemPlacement", WorkItemPlacement.schema, {
+      method: "GET",
+      path: `projects/${encodeURIComponent(input.projectId)}/work-items/${encodeURIComponent(input.workItemId)}/`,
+      query: { fields: WorkItemPlacement.fields },
+    });
+
   const labels: PlaneApi["Service"]["labels"] = (projectId) =>
     Effect.flatMap(storedSite("labels"), (site) =>
       keep(
@@ -785,6 +850,7 @@ export const make = Effect.gen(function* () {
       method: "POST",
       path: `projects/${encodeURIComponent(projectId)}/work-items/${encodeURIComponent(workItemId)}/comments/`,
       body: { comment_html: html },
+      unconfirmed: "The comment may have been posted; check before posting it again.",
     }).pipe(Effect.asVoid);
 
   return PlaneApi.of({
@@ -805,6 +871,9 @@ export const make = Effect.gen(function* () {
     relations,
     relatedWorkItem,
     intakeEntries,
+    intakeEntry,
+    decideIntakeEntry,
+    workItemPlacement,
     labels,
     members,
     createWorkItem,

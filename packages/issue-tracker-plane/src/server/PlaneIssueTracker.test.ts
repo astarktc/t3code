@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -160,16 +162,17 @@ function project(answered: unknown, fields: string | null): unknown {
     : only(answered);
 }
 
-/** Answers each request by `METHOD /path`, the way the site would. */
+/** Answers each request by `METHOD /path`, the way the site would, once `hold` lets it go. */
 function fakePlane(
   answers: Record<string, (seen: Seen) => unknown>,
   stored: IssueTrackerCredential | null = STORED,
+  hold: (seen: Seen) => Effect.Effect<void> = () => Effect.void,
 ) {
   const requests: Seen[] = [];
   const http = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const url = new URL(request.url);
         for (const [key, value] of request.urlParams.params) {
           if (typeof value === "string") url.searchParams.append(key, value);
@@ -185,6 +188,7 @@ function fakePlane(
         };
         requests.push(seen);
         const answer = answers[`${seen.method} ${seen.path}`];
+        yield* hold(seen);
         const answered = answer?.(seen);
         const response =
           answered instanceof Response
@@ -211,7 +215,13 @@ function fakePlane(
           Required<
             Pick<
               StandaloneIssueTrackerApi,
-              "create" | "comment" | "update" | "setState" | "getIssueLink" | "listCandidates"
+              | "create"
+              | "comment"
+              | "update"
+              | "setState"
+              | "getIssueLink"
+              | "listCandidates"
+              | "decideIntake"
             >
           >,
     ),
@@ -810,7 +820,7 @@ describe("PlaneIssueTracker", () => {
     }),
   );
 
-  it.effect("opens a pending Intake entry read-only when its key has no work item (QM-550)", () =>
+  it.effect("opens a pending Intake entry with its comments when its key has no work item", () =>
     Effect.gen(function* () {
       const entry = (sequence: number, status: number, name: string) => ({
         id: `in_${sequence}`,
@@ -832,7 +842,12 @@ describe("PlaneIssueTracker", () => {
           created_by: JULIUS.id,
         },
       });
-      let members: () => unknown = () => [JULIUS, THEO];
+      const comment = (id: string, words: string) => ({
+        id,
+        comment_html: `<p>${words}</p>`,
+        actor: JULIUS,
+        created_at: "2026-12-15T09:00:00Z",
+      });
       let intake: () => unknown = () =>
         page([entry(548, -1, "Declined idea"), entry(549, -2, "Pending idea")]);
       const { tracker, requests } = fakePlane({
@@ -840,11 +855,15 @@ describe("PlaneIssueTracker", () => {
         [`GET ${WS}/projects/`]: () => page([QM]),
         [`GET ${WS}/work-items/QM-438/`]: () => item(438),
         [`GET ${WS}/projects/p_qm/work-items/i_438/comments/`]: () => page([]),
-        [`GET ${WS}/projects/p_qm/states/`]: () => page([STARTED]),
+        [`GET ${WS}/projects/p_qm/states/`]: () => page([TRIAGE, DONE, BACKLOG]),
         [`GET ${WS}/projects/p_qm/work-items/i_438/activities/`]: () => page([]),
         [`GET ${WS}/projects/p_qm/intake-issues/`]: () => intake(),
+        [`GET ${WS}/projects/p_qm/work-items/i_549/comments/`]: ({ query }) =>
+          query.get("cursor") === null
+            ? page([comment("c_2", "Newer")], "50:1:0", 2)
+            : page([comment("c_1", "Older")], null, 2),
         [`GET ${WS}/projects/p_qm/labels/`]: () => page([BUG]),
-        [`GET ${WS}/members/`]: () => members(),
+        [`GET ${WS}/members/`]: () => [JULIUS, THEO],
         // Plane answers 404 by key for every Intake entry and for numbers nobody has.
       });
       const api = yield* tracker;
@@ -861,21 +880,35 @@ describe("PlaneIssueTracker", () => {
         body: "Show pending entries.\n\n**Recommendation:** accept.",
         url: "https://plane.acme.test/acme/projects/p_qm/intake?currentTab=open&inboxIssueId=i_549",
         viewerPermissions: {
-          setState: false,
+          setState: true,
+          // Only a client that can say which proposal it shows is offered a comment.
           comment: false,
+          intakeComment: true,
           edit: false,
           labels: false,
           assignees: false,
         },
-        states: [],
-        comments: [],
-        commentsUnavailable: true,
+        // Where accepting may put it, never the triage state it sits in.
+        states: [
+          { category: "open", name: "Backlog" },
+          { category: "closed", name: "Done" },
+        ],
+        comments: [{ id: "c_2", body: "Newer" }],
+        commentsCursor: "50:1:0",
+        commentCount: 2,
         // The entry names labels and people by id; the kept metadata names them.
         author: { login: "julius" },
         assignees: [{ login: "theo" }],
         labels: [{ name: "bug", color: "#ff0000" }],
       });
       expect(pending.unavailableFields).toBeUndefined();
+      expect(pending.commentsUnavailable).toBeUndefined();
+      const older = yield* api.getComments({
+        ...target,
+        key: "QM-549",
+        cursor: pending.commentsCursor!,
+      });
+      expect(older).toMatchObject({ comments: [{ body: "Older" }], nextCursor: null });
 
       // Declined, unknown and other-project keys stay missing, never pending.
       for (const key of ["QM-548", "QM-999", "XX-1"]) {
@@ -893,14 +926,19 @@ describe("PlaneIssueTracker", () => {
       const limited = yield* api.getIssue({ ...target, key: "QM-549" }).pipe(Effect.flip);
       expect(limited.reason).toBe("rate-limited");
 
-      // Writes address work items only, so a pending entry takes none.
-      intake = () => page([entry(549, -2, "Pending idea")]);
+      // An ordinary comment, move or edit never reaches the entry, as an agent's or an older client's.
+      intake = () => page([entry(548, -1, "Declined idea"), entry(549, -2, "Pending idea")]);
       requests.length = 0;
-      const refused = yield* api
-        .comment({ ...target, key: "QM-549", body: "hi" })
+      const commented = yield* api
+        .comment({ ...target, key: "QM-549", body: "x" })
         .pipe(Effect.flip);
-      expect(refused.reason).toBe("not-found");
-      expect(requests.every((request) => request.method === "GET")).toBe(true);
+      expect(commented.reason).toBe("not-found");
+      const moved = yield* api
+        .setState({ ...target, key: "QM-549", state: "Backlog" })
+        .pipe(Effect.flip);
+      expect(moved.reason).toBe("not-found");
+      yield* api.update({ ...target, key: "QM-549", title: "x" }).pipe(Effect.flip);
+      expect(requests.filter((request) => request.method !== "GET")).toEqual([]);
     }),
   );
 
@@ -1204,6 +1242,344 @@ describe("PlaneIssueTracker", () => {
       expect(patched).toBe(false);
       yield* api.update({ ...target, key: "QM-7", title: "Renamed" });
       expect(patched).toBe(true);
+    }),
+  );
+});
+
+const SCHEDULED = state("s_scheduled", "Scheduled", "backlog", 16000);
+const INTAKE_ENTRY = `${WS}/projects/p_qm/intake-issues/i_549/`;
+const PROPOSED_ITEM = `${WS}/projects/p_qm/work-items/i_549/`;
+
+/**
+ * QM-549 as Plane CE v1.5.0 decides it: a project admin's PATCH moves the entry, and accepting puts
+ * its item in the default state; a member's answers 200 and changes no status. The work-item lookup
+ * hides an item in triage, while its PATCH does not.
+ */
+function intakeSite(
+  role: "admin" | "member" = "admin",
+  hold?: (seen: Seen) => Effect.Effect<void>,
+) {
+  const site = {
+    status: -2,
+    duplicateTo: null as string | null,
+    state: TRIAGE as typeof TRIAGE,
+    due: null as string | null,
+  };
+  const states = [BACKLOG, SCHEDULED, STARTED, DONE];
+  const entry = () => ({
+    id: "in_549",
+    status: site.status,
+    issue: "i_549",
+    duplicate_to: site.duplicateTo,
+    issue_detail: { id: "i_549", name: "Pending idea", sequence_id: 549 },
+  });
+  const proposed = () =>
+    site.state === TRIAGE
+      ? Response.json({ error: "The requested resource does not exist." }, { status: 404 })
+      : item(549, { state: site.state.id, target_date: site.due });
+  const decide = ({ body }: Pick<Seen, "body">) => {
+    const sent = body as { status?: number; duplicate_to?: string };
+    if (role === "admin") {
+      site.status = sent.status ?? site.status;
+      site.duplicateTo = sent.duplicate_to ?? site.duplicateTo;
+      if (sent.status === 1) site.state = BACKLOG;
+    }
+    return entry();
+  };
+  const move = ({ body }: Pick<Seen, "body">) => {
+    const sent = body as { state?: string; target_date?: string };
+    site.state = states.find((candidate) => candidate.id === sent.state) ?? site.state;
+    site.due = sent.target_date ?? site.due;
+    return proposed();
+  };
+  const answers: Record<string, (seen: Seen) => unknown> = {
+    [`GET ${WS}/projects/`]: () => page([QM]),
+    [`GET ${WS}/projects/p_qm/states/`]: () => page(states),
+    [`GET ${WS}/work-items/QM-7/`]: () => item(7),
+    [`GET ${INTAKE_ENTRY}`]: entry,
+    [`PATCH ${INTAKE_ENTRY}`]: decide,
+    [`GET ${PROPOSED_ITEM}`]: proposed,
+    [`PATCH ${PROPOSED_ITEM}`]: move,
+  };
+  const { tracker, requests } = fakePlane(answers, STORED, hold);
+  const writes = () =>
+    requests.flatMap(({ method, path, body }) => (method === "GET" ? [] : [{ path, body }]));
+  return { site, answers, tracker, writes, decide, move };
+}
+
+const pendingEntry = { ...target, key: "QM-549", itemId: "i_549" };
+const ACCEPTED = { path: INTAKE_ENTRY, body: { status: 1 } };
+
+describe("deciding a pending Intake entry (QM-637)", () => {
+  it.effect("accepts into the chosen state, moving the item only once it is accepted", () =>
+    Effect.gen(function* () {
+      const scheduled = intakeSite();
+      yield* (yield* scheduled.tracker).decideIntake({
+        ...pendingEntry,
+        resolution: { decision: "accept", state: "Scheduled", due: "2027-01-15" },
+      });
+      expect(scheduled.site).toMatchObject({ status: 1, state: SCHEDULED, due: "2027-01-15" });
+      expect(scheduled.writes()).toEqual([
+        ACCEPTED,
+        { path: PROPOSED_ITEM, body: { state: "s_scheduled", target_date: "2027-01-15" } },
+      ]);
+
+      // Accepting already puts it in the project's default state.
+      const backlog = intakeSite();
+      yield* (yield* backlog.tracker).decideIntake({
+        ...pendingEntry,
+        resolution: { decision: "accept", state: "Backlog" },
+      });
+      expect(backlog.site).toMatchObject({ status: 1, state: BACKLOG });
+      expect(backlog.writes()).toEqual([ACCEPTED]);
+    }),
+  );
+
+  it.effect("declines, and records which work item a duplicate repeats", () =>
+    Effect.gen(function* () {
+      const declined = intakeSite();
+      yield* (yield* declined.tracker).decideIntake({
+        ...pendingEntry,
+        resolution: { decision: "decline" },
+      });
+      expect(declined.site.status).toBe(-1);
+      expect(declined.writes()).toEqual([{ path: INTAKE_ENTRY, body: { status: -1 } }]);
+
+      const duplicate = intakeSite();
+      yield* (yield* duplicate.tracker).decideIntake({
+        ...pendingEntry,
+        resolution: { decision: "duplicate", target: "qm-7" },
+      });
+      expect(duplicate.site).toMatchObject({ status: 2, duplicateTo: "i_7" });
+      expect(duplicate.writes()).toHaveLength(1);
+
+      // Plane keeps the status and drops the link: decided, but not as asked.
+      const unlinked = intakeSite();
+      unlinked.answers[`PATCH ${INTAKE_ENTRY}`] = () => unlinked.decide({ body: { status: 2 } });
+      const error = yield* (yield* unlinked.tracker)
+        .decideIntake({ ...pendingEntry, resolution: { decision: "duplicate", target: "QM-7" } })
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("did not keep QM-7");
+      expect(unlinked.writes()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("reports a member's ignored decision and leaves the proposal in triage", () =>
+    Effect.gen(function* () {
+      const { site, tracker, writes } = intakeSite("member");
+      const error = yield* (yield* tracker)
+        .decideIntake({
+          ...pendingEntry,
+          resolution: { decision: "accept", state: "In Progress" },
+        })
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("still pending");
+      expect(error.detail).toContain("project admin");
+      expect(site).toMatchObject({ status: -2, state: TRIAGE });
+      expect(writes()).toEqual([ACCEPTED]);
+    }),
+  );
+
+  it.effect("writes nothing for a stale, mistaken or incomplete decision", () =>
+    Effect.gen(function* () {
+      const { site, tracker, writes } = intakeSite();
+      const api = yield* tracker;
+      const accept = { decision: "accept", state: "Backlog" } as const;
+      const refused = (input: Partial<Parameters<typeof api.decideIntake>[0]>) =>
+        api.decideIntake({ ...pendingEntry, resolution: accept, ...input }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.detail),
+        );
+
+      expect(yield* refused({ scope: "AI" })).toContain("does not belong to Plane project AI");
+      // The item the panel showed is not the one this key names now.
+      expect(yield* refused({ key: "QM-550" })).toContain("is not the proposal");
+      yield* refused({ itemId: "i_550" });
+      const into = (state: string, due?: string) =>
+        refused({ resolution: { decision: "accept", state, due } });
+      expect(yield* into("Shipped")).toContain('no state "Shipped"');
+      expect(yield* into("Scheduled")).toContain("needs a date");
+      expect(yield* into("Scheduled", "2027-02-30")).toContain("not a calendar date");
+      const repeats = (key: string) =>
+        refused({ resolution: { decision: "duplicate", target: key } });
+      expect(yield* repeats("AI-7")).toContain("does not belong to Plane project QM");
+      // Plane's work-item lookup knows neither an unknown key nor a pending one, itself included.
+      yield* repeats("QM-8");
+      yield* repeats("QM-549");
+
+      site.status = -1;
+      expect(yield* refused({})).toContain("already declined");
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("says an entry was accepted when moving it failed, and never decides it twice", () =>
+    Effect.gen(function* () {
+      const { site, answers, tracker, writes } = intakeSite();
+      answers[`PATCH ${PROPOSED_ITEM}`] = () =>
+        Response.json({ error: "State is not valid" }, { status: 400 });
+      const api = yield* tracker;
+      const decide = api
+        .decideIntake({
+          ...pendingEntry,
+          resolution: { decision: "accept", state: "Scheduled", due: "2027-01-15" },
+        })
+        .pipe(Effect.flip);
+      const partial = yield* decide;
+      expect(partial.reason).toBe("failed");
+      expect(partial.detail).toContain("QM-549 was accepted");
+      expect(partial.detail).toContain("Scheduled");
+      expect(partial.detail).toContain("State is not valid");
+      expect(site).toMatchObject({ status: 1, state: BACKLOG });
+      expect(writes()).toHaveLength(2);
+
+      expect((yield* decide).detail).toContain("already accepted");
+      expect(writes()).toHaveLength(2);
+
+      // Plane answers 200 to the move and keeps the state without the date.
+      const undated = intakeSite();
+      undated.answers[`PATCH ${PROPOSED_ITEM}`] = () =>
+        undated.move({ body: { state: "s_scheduled" } });
+      const dropped = yield* (yield* undated.tracker)
+        .decideIntake({
+          ...pendingEntry,
+          resolution: { decision: "accept", state: "Scheduled", due: "2027-01-15" },
+        })
+        .pipe(Effect.flip);
+      expect(dropped.detail).toContain("QM-549 was accepted");
+      expect(dropped.detail).toContain("Scheduled, due 2027-01-15 could not be confirmed");
+      expect(undated.site).toMatchObject({ status: 1, state: SCHEDULED, due: null });
+      expect(undated.writes()).toHaveLength(2);
+    }),
+  );
+
+  it.effect("reads back a decision whose reply was lost instead of sending it again", () =>
+    Effect.gen(function* () {
+      const lost = (apply: (seen: Seen) => unknown) => (seen: Seen) => {
+        apply(seen);
+        return new Response("<html>Bad gateway</html>", { status: 502 });
+      };
+      const landed = intakeSite();
+      landed.answers[`PATCH ${INTAKE_ENTRY}`] = lost(landed.decide);
+      landed.answers[`PATCH ${PROPOSED_ITEM}`] = lost(landed.move);
+      yield* (yield* landed.tracker).decideIntake({
+        ...pendingEntry,
+        resolution: { decision: "accept", state: "In Progress" },
+      });
+      expect(landed.site).toMatchObject({ status: 1, state: STARTED });
+      expect(landed.writes()).toHaveLength(2);
+
+      // Nothing can be read back: neither done nor safe to repeat.
+      const unknown = intakeSite();
+      unknown.answers[`PATCH ${INTAKE_ENTRY}`] = (seen) => {
+        unknown.answers[`GET ${INTAKE_ENTRY}`] = () => new Response("", { status: 502 });
+        return lost(unknown.decide)(seen);
+      };
+      const error = yield* (yield* unknown.tracker)
+        .decideIntake({ ...pendingEntry, resolution: { decision: "decline" } })
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("could not be confirmed");
+      expect(unknown.writes()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("finishes a decision its client left, and refuses one made meanwhile", () =>
+    Effect.gen(function* () {
+      const arrived = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { site, tracker, writes } = intakeSite("admin", ({ method, path }) =>
+        method === "PATCH" && path === INTAKE_ENTRY
+          ? Deferred.succeed(arrived, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : Effect.void,
+      );
+      const api = yield* tracker;
+      const first = yield* Effect.forkChild(
+        api.decideIntake({
+          ...pendingEntry,
+          resolution: { decision: "accept", state: "In Progress" },
+        }),
+      );
+      yield* Deferred.await(arrived);
+      const leaving = yield* Effect.forkChild(Fiber.interrupt(first), { startImmediately: true });
+      const second = yield* Effect.forkChild(
+        api
+          .decideIntake({ ...pendingEntry, resolution: { decision: "decline" } })
+          .pipe(Effect.flip),
+        { startImmediately: true },
+      );
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(leaving);
+      expect((yield* Fiber.join(second)).detail).toContain("already accepted");
+      expect(site).toMatchObject({ status: 1, state: STARTED });
+      expect(writes()).toEqual([ACCEPTED, { path: PROPOSED_ITEM, body: { state: "s_started" } }]);
+    }),
+  );
+});
+
+const PROPOSAL_COMMENTS = `${PROPOSED_ITEM}comments/`;
+
+describe("commenting on a pending Intake entry (QM-637)", () => {
+  const post = { ...target, key: "QM-549", body: "Why **now**?", intakeItemId: "i_549" };
+
+  it.effect("posts only to the proposal that was shown, while it is still pending", () =>
+    Effect.gen(function* () {
+      const { site, answers, tracker, writes } = intakeSite();
+      answers[`POST ${PROPOSAL_COMMENTS}`] = () => ({ id: "c_1" });
+      const api = yield* tracker;
+      yield* api.comment(post);
+      const posted = [
+        { path: PROPOSAL_COMMENTS, body: { comment_html: "<p>Why <strong>now</strong>?</p>" } },
+      ];
+      expect(writes()).toEqual(posted);
+
+      // The key names an ordinary item now, as after the project was bound to another workspace.
+      const replacement = `${WS}/projects/p_qm/work-items/i_other/comments/`;
+      answers[`GET ${WS}/work-items/QM-549/`] = () => item(549, { id: "i_other" });
+      answers[`POST ${replacement}`] = () => ({ id: "c_2" });
+      const refused = (input: Partial<typeof post>) =>
+        api.comment({ ...post, ...input }).pipe(Effect.flip);
+      // The shown proposal is not in this workspace.
+      expect((yield* refused({ intakeItemId: "i_gone" })).reason).toBe("not-found");
+      // It is, under another key.
+      expect(yield* refused({ key: "QM-550" })).toMatchObject({
+        reason: "not-found",
+        detail: expect.stringContaining("is not the proposal"),
+      });
+      expect((yield* refused({ scope: "AI" })).detail).toContain(
+        "does not belong to Plane project AI",
+      );
+      site.status = 1;
+      expect(yield* refused({})).toMatchObject({
+        reason: "not-found",
+        detail: expect.stringContaining("already accepted"),
+      });
+      expect(writes()).toEqual(posted);
+    }),
+  );
+
+  it.effect("says a comment may be posted unless Plane refused it", () =>
+    Effect.gen(function* () {
+      const { answers, tracker, writes } = intakeSite();
+      const api = yield* tracker;
+      const failure = (reply: () => Response) => {
+        answers[`POST ${PROPOSAL_COMMENTS}`] = reply;
+        return api.comment(post).pipe(
+          Effect.flip,
+          Effect.map((error) => error.detail),
+        );
+      };
+      for (const lost of [
+        () => new Response("<html>Bad gateway</html>", { status: 502 }),
+        () => new Response("cut off", { status: 201 }),
+      ]) {
+        expect(yield* failure(lost)).toContain("may have been posted");
+      }
+      const denied = yield* failure(() =>
+        Response.json({ error: "You cannot comment." }, { status: 403 }),
+      );
+      expect(denied).toBe("You cannot comment.");
+      // Each was sent once.
+      expect(writes()).toHaveLength(3);
     }),
   );
 });

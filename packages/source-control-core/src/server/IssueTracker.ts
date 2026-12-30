@@ -44,6 +44,7 @@ export class IssueTrackerError extends Schema.TaggedError<IssueTrackerError>()(
       "unauthenticated",
       "rate-limited",
       "not-found",
+      "forbidden",
       "failed",
     ]),
     detail: Schema.String,
@@ -71,6 +72,17 @@ export interface IssueScopeTarget {
 export interface ForkIssueReadOptions {
   readonly blockers?: boolean | undefined;
 }
+
+/** Fork (QM-637): one decision on a pending Intake entry, with what that decision needs. */
+export type IssueIntakeResolution =
+  | {
+      readonly decision: "accept";
+      /** One of the states the pending entry's detail listed, by name. */
+      readonly state: string;
+      readonly due?: string | undefined;
+    }
+  | { readonly decision: "decline" }
+  | { readonly decision: "duplicate"; readonly target: string };
 
 export interface IssueTarget extends IssueScopeTarget {
   /** The issue's native id within the scope: `"123"` on GitHub, `"ENG-123"` on Linear. */
@@ -142,6 +154,17 @@ export interface IssueTrackerApi {
   ) => Effect.Effect<TrackerIssuePage, IssueTrackerError>;
   /** Fork (QM-564): pending Intake entries, paged like `listIssues`; absent without an Intake. */
   readonly listIntake?: IssueTrackerApi["listIssues"];
+  /**
+   * Fork (QM-637): decides the pending Intake entry `key` names, refusing it unless it is still the
+   * item `itemId` names and still pending. Succeeds only once the tracker reads back as decided and
+   * placed; a failure after the decision landed says so. Absent without an Intake.
+   */
+  readonly decideIntake?: (
+    input: IssueTarget & {
+      readonly itemId: string;
+      readonly resolution: IssueIntakeResolution;
+    },
+  ) => Effect.Effect<void, IssueTrackerError>;
 
   /** Summaries for the requested keys only. Omit issues the viewer cannot read. */
   readonly getIssueSummaries?: (
@@ -181,6 +204,8 @@ export interface IssueTrackerApi {
     input: IssueTarget & {
       readonly body: string;
       readonly audience?: IssueCommentAudience | undefined;
+      /** Fork (QM-637): only the pending Intake entry with this item id; absent, never a pending one. */
+      readonly intakeItemId?: string | undefined;
     },
   ) => Effect.Effect<void, IssueTrackerError>;
 
