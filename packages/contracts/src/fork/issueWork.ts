@@ -60,8 +60,9 @@ export const FORK_ISSUE_SUMMARY_FIELDS = {
   targetDate: Schema.optionalKey(Schema.NullOr(IssueCalendarDate)),
   unavailableFields: Schema.optionalKey(Schema.Array(IssueUnavailableField)),
   /**
-   * A proposal waiting in the tracker's Intake, not a work item: read-only, no workflow. Accepted
-   * entries are ordinary work items and never carry it.
+   * A proposal waiting in the tracker's Intake, not a work item: it takes comments that name it
+   * (`intakeItemId`) and one decision (`IssueDecideIntakeInput`), and its `states` are where
+   * accepting may put it. Accepted entries are ordinary work items and never carry it.
    */
   intakeStatus: Schema.optionalKey(Schema.Literals(["pending"])),
   /** Read only for a detail that asks for them (`IssueDetailInput.blockers`). */
@@ -90,9 +91,43 @@ export const FORK_ISSUE_LIST_INPUT_FIELDS = {
   ),
 };
 
+export const IssueIntakeDecision = Schema.Literals(["accept", "decline", "duplicate"]);
+export type IssueIntakeDecision = typeof IssueIntakeDecision.Type;
+
+/** Spread into `IssueViewerPermissions` in `../issue.ts` (QM-637). */
+export const FORK_ISSUE_VIEWER_PERMISSION_FIELDS = {
+  /**
+   * A pending Intake entry takes comments sent with `intakeItemId`. Its `comment` stays false, so a
+   * client that cannot name the entry offers none.
+   */
+  intakeComment: Schema.optionalKey(Schema.Boolean),
+};
+
+/** Spread into `IssueCommentInput` in `../issue.ts` (QM-637). */
+export const FORK_ISSUE_COMMENT_INPUT_FIELDS = {
+  /**
+   * The `itemId` of the pending Intake entry the comment was written on: posted only while the key
+   * still names that entry and it is still pending. Absent, a comment never reaches a pending entry.
+   */
+  intakeItemId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+};
+
+/** Spread beside `IssueRef`'s fields into `IssueDecideIntakeInput` in `../issue.ts` (QM-637). */
+export const FORK_ISSUE_DECIDE_INTAKE_FIELDS = {
+  /** The entry's `itemId` as it was shown: a key that names another item since is refused. */
+  itemId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  decision: IssueIntakeDecision,
+  /** Accept only, and required there: the name of one of the entry's `states`. */
+  state: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(255))),
+  /** Accept only: the due date, required for a Scheduled state. */
+  due: Schema.optional(IssueCalendarDate),
+  /** Duplicate only, and required there: the key of an ordinary work item in the same scope. */
+  target: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
+};
+
 /**
- * Whether the issue takes writes here: never a pending Intake entry, which the tracker refuses
- * until it is accepted. For surfaces that report `writable` without the viewer's permissions.
+ * Whether the issue takes ordinary writes (state, fields): never a pending Intake entry, which only
+ * a person decides. For surfaces that report `writable` without the viewer's permissions.
  */
 export const issueTakesWrites = (detail: {
   readonly writable: boolean;

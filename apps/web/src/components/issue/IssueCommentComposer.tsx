@@ -7,7 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/issues";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { IssueCommentAudience, IssueRef } from "@t3tools/contracts/issue";
+import type { IssueCommentAudience, IssueDetail, IssueRef } from "@t3tools/contracts/issue";
 import { useMessages, msg, useGT } from "gt-react";
 import { ArrowUpIcon, ChevronDownIcon } from "lucide-react";
 import { useContext, useRef } from "react";
@@ -19,8 +19,7 @@ import {
   useTextFieldSpeech,
 } from "~/speech/useTextFieldSpeech";
 import { cn } from "~/lib/utils";
-import { issueEnvironment, refreshIssueLists } from "~/state/issues";
-import { useAtomCommand } from "~/state/use-atom-command";
+import { refreshIssueLists } from "~/state/issues";
 import { markdownProseDirection } from "~/textDirection";
 
 import { ComposerSurface } from "../chat/ComposerSurface";
@@ -29,17 +28,20 @@ import { Button } from "../ui/button";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { useIssueCommentPost } from "./fork/useIssueCommentPost";
 
 /** The thread composer's card, floating over the issue's timeline, with a comment as its message. */
 export function IssueCommentComposer({
   environmentId,
   reference,
+  issue,
   issueUrl,
   blocked,
   audiences,
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
+  issue: IssueDetail;
   issueUrl: string;
   /** Why the viewer cannot comment here; null when they can. */
   blocked: string | null;
@@ -53,7 +55,7 @@ export function IssueCommentComposer({
   const { audience, body, posting: submitting } = useAtomValue(draftAtom);
   const setBody = (body: string) => editIssueCommentDraft(registry, draftAtom, { body });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const comment = useAtomCommand(issueEnvironment.comment, { reportFailure: false });
+  const { comment, isUnconfirmed } = useIssueCommentPost(reference, issue);
   const locked = blocked !== null || submitting;
   const speech = useTextFieldSpeech({
     environmentId,
@@ -84,6 +86,7 @@ export function IssueCommentComposer({
     );
     if (document.activeElement === form) textareaRef.current?.focus({ preventScroll: true });
     if (result._tag === "Success") refreshIssueLists(environmentId);
+    if (isUnconfirmed(result)) return;
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",

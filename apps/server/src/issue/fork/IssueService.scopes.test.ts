@@ -5,14 +5,29 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import { IssueTrackerKind, type IssueTrackerProjectBinding } from "@t3tools/contracts/issue";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import {
+  IssueTrackerAccountId,
+  IssueTrackerKind,
+  type IssueTrackerProjectBinding,
+} from "@t3tools/contracts/issue";
+import * as PlaneDriver from "@t3tools/issue-tracker-plane/server/driver";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
-import type {
-  StandaloneIssueTrackerApi,
-  TrackerIssueSummary,
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
+  IssueTrackerError,
+  type StandaloneIssueTrackerApi,
+  type TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
+import {
+  IssueTrackerAccount,
+  IssueTrackerHost,
+} from "@t3tools/source-control-core/server/IssueTrackerHost";
 
+import { requiredScopeForRpcMethod } from "../../auth/RpcAuthorization.ts";
 import * as IssueTrackerBindings from "../../persistence/IssueTrackerBindings.ts";
 import IssueTrackerBindingsMigration from "../../persistence/Migrations/097_IssueTrackerBindings.ts";
 import IssueTrackerAdditionalScopesMigration from "../../persistence/Migrations/103_IssueTrackerAdditionalScopes.ts";
@@ -292,4 +307,172 @@ describe("IssueService listing scopes (QM-564)", () => {
         expect(listed.slice(2)).toEqual(["comment QM-1", "detail QM-1", "detail QM-1 +blockers"]);
       }),
   );
+});
+
+describe("IssueService Intake decisions (QM-637)", () => {
+  it.effect("hands the tracker which proposal a comment was written on", () =>
+    Effect.gen(function* () {
+      const commented: Array<string | undefined> = [];
+      const service = yield* makeService({
+        projects: [shell("qm")],
+        tracker: {
+          ...planeTracker([]),
+          comment: (input) =>
+            Effect.sync(() => {
+              commented.push(input.intakeItemId);
+            }),
+        },
+        bindings: { qm: { tracker: PLANE, scope: "QM" } },
+      });
+      const ref = { projectId: "qm" as ProjectId, tracker: PLANE, scope: "QM", key: "QM-2" };
+      yield* service.comment({ ...ref, body: "seen", intakeItemId: "i_2" });
+      yield* service.comment({ ...ref, body: "seen" });
+      expect(commented).toEqual(["i_2", undefined]);
+    }),
+  );
+
+  // The real driver: a client offers a comment again only when the error it gets carries a reason.
+  it.effect("tells a comment Plane forbids from one it may have kept", () =>
+    Effect.gen(function* () {
+      const forbidden = () => Response.json({ error: "You cannot comment." }, { status: 403 });
+      const entryPath = "/projects/p_qm/intake-issues/i_2/";
+      const answers: Record<string, () => Response> = {
+        "GET /projects/": () =>
+          Response.json({ results: [{ id: "p_qm", identifier: "QM", name: "Quartermaster" }] }),
+        [`GET ${entryPath}`]: () =>
+          Response.json({
+            id: "in_2",
+            status: -2,
+            issue: "i_2",
+            issue_detail: { id: "i_2", name: "Idea", sequence_id: 2 },
+          }),
+      };
+      const posts: string[] = [];
+      const tracker = yield* PlaneDriver.make.pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() => {
+              const path = new URL(request.url).pathname.replace("/api/v1/workspaces/acme", "");
+              if (request.method === "POST") posts.push(path);
+              const answer = answers[`${request.method} ${path}`];
+              return HttpClientResponse.fromWeb(
+                request,
+                answer?.() ?? new Response(null, { status: 404 }),
+              );
+            }),
+          ),
+        ),
+        Effect.provideService(
+          IssueTrackerHost,
+          IssueTrackerHost.of({
+            credentials: {
+              get: () =>
+                Effect.succeedSome({
+                  token: "plane_api_stored",
+                  fields: { site: "plane.acme.test", workspace: "acme" },
+                }),
+            },
+          }),
+        ),
+      );
+      const service = yield* makeService({
+        projects: [shell("qm")],
+        tracker,
+        bindings: { qm: { tracker: PLANE, scope: "QM" } },
+      });
+      const comment = service
+        .comment({
+          projectId: "qm" as ProjectId,
+          tracker: PLANE,
+          scope: "QM",
+          key: "QM-2",
+          body: "seen",
+          intakeItemId: "i_2",
+        })
+        .pipe(Effect.flip);
+      const post = "POST /projects/p_qm/work-items/i_2/comments/";
+      const refused = {
+        _tag: "IssueOperationError",
+        reason: "read-only",
+        detail: "You cannot comment.",
+      };
+
+      answers[post] = () => new Response("<html>Bad gateway</html>", { status: 502 });
+      const lost = yield* comment;
+      expect(lost).toMatchObject({ detail: expect.stringContaining("may have been posted") });
+      expect(lost).not.toHaveProperty("reason");
+
+      answers[post] = forbidden;
+      expect(yield* comment).toMatchObject(refused);
+      expect(posts).toHaveLength(2);
+
+      // An account taken off the project is refused on the read before the comment.
+      answers[`GET ${entryPath}`] = forbidden;
+      expect(yield* comment).toMatchObject(refused);
+      expect(posts).toHaveLength(2);
+    }),
+  );
+
+  it.effect("decides only in the project's own scopes, as the account they are bound with", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      let failure: IssueTrackerError | null = null;
+      const tracker: StandaloneIssueTrackerApi = {
+        ...planeTracker(calls),
+        decideIntake: ({ key, itemId, resolution }) =>
+          Effect.gen(function* () {
+            const account = yield* IssueTrackerAccount;
+            calls.push(`${account} ${key} ${itemId} ${JSON.stringify(resolution)}`);
+            if (failure !== null) return yield* failure;
+          }),
+      };
+      const service = yield* makeService({
+        projects: [shell("qm")],
+        tracker,
+        bindings: {
+          qm: { tracker: PLANE, scope: "QM", accountId: IssueTrackerAccountId.make("second") },
+        },
+      });
+      const ref = { projectId: "qm" as ProjectId, tracker: PLANE, scope: "QM", key: "QM-2" };
+      const entry = { ...ref, itemId: "i_2" };
+
+      const foreign = yield* service
+        .decideIntake({ ...entry, scope: "WORK", key: "WORK-2", decision: "decline" })
+        .pipe(Effect.flip);
+      expect(foreign).toMatchObject({ reason: "read-only" });
+      // A decision missing its part is refused before the tracker sees it.
+      yield* service.decideIntake({ ...entry, decision: "accept" }).pipe(Effect.flip);
+      yield* service.decideIntake({ ...entry, decision: "duplicate" }).pipe(Effect.flip);
+      expect(calls).toEqual([]);
+
+      yield* service.detail(ref);
+      calls.length = 0;
+      failure = new IssueTrackerError({
+        tracker: PLANE,
+        operation: "decideIntake",
+        reason: "failed",
+        detail: "QM-2 was accepted, but moving it could not be confirmed.",
+      });
+      const partial = yield* service
+        .decideIntake({ ...entry, decision: "accept", state: "Scheduled", due: "2027-01-15" })
+        .pipe(Effect.flip);
+      expect(partial).toMatchObject({
+        _tag: "IssueOperationError",
+        detail: "QM-2 was accepted, but moving it could not be confirmed.",
+      });
+      // Even a failed decision may have changed the entry, so the next read asks the tracker.
+      yield* service.detail(ref);
+      expect(calls).toEqual([
+        'second QM-2 i_2 {"decision":"accept","state":"Scheduled","due":"2027-01-15"}',
+        "detail QM-2",
+      ]);
+    }),
+  );
+
+  it("takes the same grant as moving an issue", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.issuesDecideIntake)).toBe(
+      AuthSourceControlWriteScope,
+    );
+  });
 });

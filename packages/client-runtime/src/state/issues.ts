@@ -600,6 +600,17 @@ export function createIssueEnvironmentAtoms<R, E>(
       concurrency: serialPerEnvironment,
       onSuccess: refreshDetail,
     }),
+    decideIntake: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:issues:decide-intake",
+      tag: WS_METHODS.issuesDecideIntake,
+      scheduler: commandScheduler,
+      concurrency: serialPerEnvironment,
+      // A failed decision can have been applied in part, so the tracker is read again either way.
+      onSettled: (target, registry) => {
+        owe(registry, detail({ ...target, input: detailRef(target.input) }));
+        return refreshDetail(target, registry);
+      },
+    }),
   };
 }
 

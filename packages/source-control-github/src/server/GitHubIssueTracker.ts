@@ -133,6 +133,7 @@ const FAILURE_DETAIL: Record<IssueTrackerError["reason"], string> = {
   unauthenticated: "GitHub authentication is unavailable. Sign in and retry.",
   "rate-limited": "GitHub API rate limit exceeded.",
   "not-found": "GitHub could not find the requested issue.",
+  forbidden: "GitHub refused the request.",
   failed: "The GitHub issue request failed.",
 };
 
