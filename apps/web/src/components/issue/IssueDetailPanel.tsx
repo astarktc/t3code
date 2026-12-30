@@ -1,4 +1,9 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  canCommentOnIntake,
+  isDecidableIntake,
+  issueDraftUrl,
+} from "@t3tools/client-runtime/fork/issueIntake";
 import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/issue-presentation";
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
 import { workflowRunsAboutIssue } from "@t3tools/client-runtime/workflows";
@@ -87,7 +92,10 @@ import {
 } from "../pullRequest/pullRequestPresentation";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { IssueDetailGhost } from "./IssueDetailGhost";
+import { IssueCommentGate } from "./fork/IssueCommentGate";
 import { IssueFieldEmpty } from "./fork/IssueFieldEmpty";
+import { ClosedIntakeView, useClosedIntakeView } from "./fork/IssueIntakeClosed";
+import { IssueIntakeControl } from "./fork/IssueIntakeControl";
 import { IssueIntakeNote } from "./fork/IssueIntakeNote";
 import { IssueThreadLinks } from "./IssueThreadLinks";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
@@ -535,6 +543,24 @@ export function IssueDetailPanel({
     });
   }, [scrollKey]);
 
+  const closedIntake = useClosedIntakeView(
+    environmentId,
+    reference,
+    url ?? listEntry?.url,
+    detailQuery,
+  );
+  if (closedIntake !== null) {
+    return (
+      <ClosedIntakeView
+        view={closedIntake}
+        environmentId={environmentId}
+        reference={reference}
+        threadRef={threadRef}
+        onSelectIssue={onSelectIssue}
+      />
+    );
+  }
+
   if (detail === null) {
     const hostUrl = url ?? listEntry?.url;
     if (detailQuery.error !== null && !detailQuery.isPending) {
@@ -582,7 +608,7 @@ export function IssueDetailPanel({
 
   const access = issueWriteAccess(detail, canWrite, messages);
   const { blocked } = access;
-  const canComment = access.comment;
+  const canComment = access.comment || canCommentOnIntake(detail, canWrite);
   const canEdit = access.edit;
   const canLabel = access.labels;
   const canAssign = access.assignees;
@@ -745,6 +771,7 @@ export function IssueDetailPanel({
           "min-h-0 flex-1 scroll-pt-10 overflow-y-auto",
           // Room for the floating composer, so the last comment can scroll clear of it.
           detail.capabilities.comment && "pb-32",
+          "has-[+[data-slot=issue-comment-gate]]:pb-0",
         )}
         data-pull-request-summary-scroll
       >
@@ -766,7 +793,9 @@ export function IssueDetailPanel({
               <ExternalLinkIcon aria-hidden className="size-2.5" />
             </InlineButton>
             <span className="flex-1" />
-            {stateControl}
+            <IssueIntakeControl environmentId={environmentId} reference={reference} detail={detail}>
+              {stateControl}
+            </IssueIntakeControl>
             <IssueThreadLinks
               key={`${environmentId}:${detail.url}`}
               environmentId={environmentId}
@@ -881,7 +910,7 @@ export function IssueDetailPanel({
                 <T>Read-only</T>
               </span>
             )}
-            <IssueIntakeNote detail={detail} />
+            <IssueIntakeNote detail={detail} decidable={isDecidableIntake(detail, canWrite)} />
           </PullRequestMetaLine>
 
           <WorkflowRunsAbout item={workflowRunsAboutIssue(reference, detail)} />
@@ -1138,13 +1167,20 @@ export function IssueDetailPanel({
       </div>
 
       {detail.capabilities.comment ? (
-        <IssueCommentComposer
+        <IssueCommentGate
           environmentId={environmentId}
           reference={reference}
-          issueUrl={detail.url}
-          blocked={canComment ? null : (blocked ?? gt`You cannot comment here.`)}
-          audiences={detail.commentAudiences === true}
-        />
+          draftUrl={issueDraftUrl(detail, detail.url)}
+        >
+          <IssueCommentComposer
+            environmentId={environmentId}
+            reference={reference}
+            issue={detail}
+            issueUrl={issueDraftUrl(detail, detail.url)}
+            blocked={canComment ? null : (blocked ?? gt`You cannot comment here.`)}
+            audiences={detail.commentAudiences === true}
+          />
+        </IssueCommentGate>
       ) : null}
     </div>
   );

@@ -18,9 +18,12 @@ import {
   PullRequestState,
 } from "./pullRequest.ts";
 import {
+  FORK_ISSUE_COMMENT_INPUT_FIELDS,
+  FORK_ISSUE_DECIDE_INTAKE_FIELDS,
   FORK_ISSUE_DETAIL_INPUT_FIELDS,
   FORK_ISSUE_LIST_INPUT_FIELDS,
   FORK_ISSUE_SUMMARY_FIELDS,
+  FORK_ISSUE_VIEWER_PERMISSION_FIELDS,
 } from "./fork/issueWork.ts";
 
 /**
@@ -264,6 +267,7 @@ export const IssueViewerPermissions = Schema.Struct({
   edit: Schema.Boolean,
   labels: Schema.Boolean,
   assignees: Schema.Boolean,
+  ...FORK_ISSUE_VIEWER_PERMISSION_FIELDS,
 });
 export type IssueViewerPermissions = typeof IssueViewerPermissions.Type;
 
@@ -422,6 +426,7 @@ export const IssueCommentInput = Schema.Struct({
   body: CommentBody,
   /** Internal unless public where the detail has `commentAudiences`; internal is refused elsewhere. */
   audience: Schema.optional(IssueCommentAudience),
+  ...FORK_ISSUE_COMMENT_INPUT_FIELDS,
 });
 export type IssueCommentInput = typeof IssueCommentInput.Type;
 
@@ -446,6 +451,13 @@ export const IssueSetStateInput = Schema.Struct({
   state: TrimmedNonEmptyString,
 });
 export type IssueSetStateInput = typeof IssueSetStateInput.Type;
+
+/** Fork (QM-637): one person's decision on a pending Intake entry; never an ordinary move. */
+export const IssueDecideIntakeInput = Schema.Struct({
+  ...IssueRef.fields,
+  ...FORK_ISSUE_DECIDE_INTAKE_FIELDS,
+});
+export type IssueDecideIntakeInput = typeof IssueDecideIntakeInput.Type;
 
 export const IssueReactionInput = Schema.Struct({
   ...IssueRef.fields,

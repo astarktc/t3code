@@ -24,6 +24,7 @@ import {
   type IssueCommentsPageInput,
   type IssueCreateInput,
   type IssueCreateResult,
+  type IssueDecideIntakeInput,
   type IssueDetail,
   type IssueDetailInput,
   type IssueError,
@@ -59,6 +60,7 @@ import { parseUrl } from "@t3tools/shared/url";
 import { issueListReadsScope } from "@t3tools/contracts/fork/issueWork";
 import { issueListing } from "./fork/issueListing.ts";
 import { detailReadKey, detailReadKeys, detailReadOptions } from "./fork/detailReads.ts";
+import { intakeResolutionOf } from "./fork/intakeDecision.ts";
 
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import {
@@ -205,6 +207,8 @@ function toIssueError(operation: string): (error: IssueTrackerError) => IssueErr
           ...(error.reason === "not-found" || error.reason === "rate-limited"
             ? { reason: error.reason }
             : {}),
+          // The wire's name for it: a client reads any reason as nothing having been written.
+          ...(error.reason === "forbidden" ? { reason: "read-only" as const } : {}),
           ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
           cause: error,
         });
@@ -266,6 +270,8 @@ export class IssueService extends Context.Service<
     readonly update: (input: IssueUpdateInput) => Effect.Effect<void, IssueError>;
     readonly setState: (input: IssueSetStateInput) => Effect.Effect<void, IssueError>;
     readonly react: (input: IssueReactionInput) => Effect.Effect<void, IssueError>;
+    /** Fork (QM-637): a person's decision in the issue panel. No agent tool calls it. */
+    readonly decideIntake: (input: IssueDecideIntakeInput) => Effect.Effect<void, IssueError>;
     /**
      * The tracker and container a project's own issues live in: the bound `scope` when named, else
      * the one `key`'s prefix names, else the project's default.
@@ -876,6 +882,7 @@ const make = Effect.gen(function* () {
                 key: input.key,
                 body: input.body,
                 audience: input.audience,
+                intakeItemId: input.intakeItemId,
               })
               .pipe(
                 Effect.mapError(toIssueError("comment")),
@@ -959,6 +966,30 @@ const make = Effect.gen(function* () {
                 Effect.ensuring(invalidateDetail(project, input.key)),
               ),
       ),
+    );
+
+  const decideIntake: IssueService["Service"]["decideIntake"] = (input) =>
+    requireWritable(input, "decideIntake").pipe(
+      Effect.flatMap((project) => {
+        const { decideIntake } = project.api;
+        if (decideIntake === undefined)
+          return Effect.fail(unsupported("decideIntake", "Intake decisions"));
+        return intakeResolutionOf(input).pipe(
+          Effect.flatMap((resolution) =>
+            decideIntake({
+              cwd: project.project.workspaceRoot,
+              host: project.requestHost,
+              scope: project.scope,
+              key: input.key,
+              itemId: input.itemId,
+              resolution,
+            }).pipe(
+              Effect.mapError(toIssueError("decideIntake")),
+              Effect.ensuring(invalidateDetail(project, input.key)),
+            ),
+          ),
+        );
+      }),
     );
 
   const projectScope: IssueService["Service"]["projectScope"] = Effect.fn(
@@ -1170,6 +1201,7 @@ const make = Effect.gen(function* () {
     update: interactive(traced("update", update)),
     setState: interactive(traced("setState", setState)),
     react: interactive(traced("react", react)),
+    decideIntake: interactive(traced("decideIntake", decideIntake)),
     projectScope,
     resolveUrl,
   });
