@@ -16,8 +16,5 @@ apps/server	passes only launch --settings API auth to the probe, in a private fi
 apps/server	Claude CLI process stops a job the CLI detached before a poll saw it when the session closes
 apps/server	Claude CLI process stops detached MCP helpers (scope missing: false)
 
-# Upstream's, on this Mac only (Quartermaster QM-327).
-apps/server	discoverClaudeSkills merges plugin enablement and selects installs in native registry order
-
 # Upstream's: macOS's temp dir sits behind the /var symlink; passes with TMPDIR under /private/tmp.
 apps/server	UsageService returns other providers' usage while Muse home discovery is still pending

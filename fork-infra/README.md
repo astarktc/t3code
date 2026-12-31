@@ -244,9 +244,9 @@ Per-patch invariants to grep on every new base:
     `usageGroupingsOf`. A merge made with upstream's own `mergeUsage` shows empty Model and Env
     views; if upstream merges web usage anywhere else, that site needs the import too.
   - `UsagePage.tsx`: `makeWindow` from `./fork/usageWindow` (13 Mo's window), `useUsageViews`
-    after `updatePreferences`, `views.handleShortcut(command, event)` first in the page's own
-    keydown listener (the Group by keys have no listener of their own, so the page's guards
-    cover them), `UsageGroupByToggle` / `UsageGroupBySelect` first among the wide
+    after `updatePreferences`, `views.handleShortcut(command, event)` in the page's own
+    keydown listener, right after upstream's overlay guard (#69292) (the Group by keys have no
+    listener of their own, so the page's guards cover them), `UsageGroupByToggle` / `UsageGroupBySelect` first among the wide
     and compact header controls, `views.windowLabel(shownWindow)`, and `views` passed to
     `UsageOverview`, whose `useUsageSeriesView` feeds the summary rows (`seriesView.ranked`),
     `UsageSeriesChart` and the Breakdown time table (`seriesView.series`, `valueOf`,
@@ -379,8 +379,9 @@ Per-patch invariants to grep on every new base:
   instance's `--settings` launch arg (`env.ANTHROPIC_BASE_URL`, `apiKeyHelper`, `modelPicker`)
   reaches the status check and the model picker, not only turns. Grep:
   `provider/Drivers/ClaudeSkills.ts`, where upstream keeps `readClaudeLaunchArgSettings` since #63973;
-  `readClaudeSettingsEnv` layering the `--settings` env after the non-managed files and before
-  every `claudeManagedSettingsPaths` file; `claudeProbeLaunchArgSettings` in `provider/ClaudeProvider.ts`
+  `readClaudeSettingsEnv`, where upstream layers a `--settings` env its caller passes
+  (`launchArgEnv`, #69051; only `ClaudeDriver`'s token lookup passes one) and our `readLaunchArgEnv`
+  supplies it for every other caller, never reading a checkout-relative path without a cwd; `claudeProbeLaunchArgSettings` in `provider/ClaudeProvider.ts`
   validating `env`, `apiKeyHelper`, `modelPicker`, which `probeClaudeCapabilities` writes into
   upstream's private probe settings file (#53015: `settingsFile`, mode 0600, with
   `disableAllHooks: true`), under upstream's own launch auth env, `enabledPlugins` and `skillOverrides` (`readClaudeLaunchArgProbeSettings`,
